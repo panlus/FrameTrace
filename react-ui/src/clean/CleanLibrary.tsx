@@ -3,7 +3,7 @@ import { Pencil, Trash2, FolderPlus, ChevronDown } from 'lucide-react';
 import { FolderAppearance, FolderIdentity } from './FolderIdentity';
 import { taskForUrl } from '../taskPresentation';
 import { useImperativeHandle, type Ref, useLayoutEffect, useRef, useState } from 'react';
-import { api, errorMessage } from '../api';
+import { ApiError, api, errorMessage } from '../api';
 import { Button } from '../components/ui/button';
 import { Card, CardContent } from '../components/ui/card';
 import { sortBookmarks, type LibrarySort } from '../librarySort';
@@ -151,7 +151,7 @@ export function CleanLibrary({ ref, items, folders, tags: catalogTags, tasks, ac
   const busy = dialogBusy || Boolean(dialog?.kind === 'edit' && pendingIds.includes(dialog.item.id));
   const usedTags = new Set(items.flatMap(item => item.tags));
   const tags = [...new Set([...catalogTags.filter(tag => usedTags.has(tag)), ...usedTags])];
-  async function updateItem(id: number, action: () => Promise<{ item: Bookmark }>, after?: (item: Bookmark) => void, announceSuccess = true) {
+  async function updateItem(id: number, action: () => Promise<{ item: Bookmark }>, after?: (item: Bookmark) => void, announceSuccess = true, retryResolve?: () => void) {
     if (locks.current.has(id)) return;
     locks.current.add(id);
     setPendingIds([...locks.current]);
@@ -164,6 +164,10 @@ export function CleanLibrary({ ref, items, folders, tags: catalogTags, tasks, ac
     } catch (reason) {
       const message = errorMessage(reason);
       setCardErrors(current => ({ ...current, [id]: message }));
+      const source = items.find(item => item.id === id)?.source;
+      if (source && retryResolve && reason instanceof ApiError) {
+        actions.platformHelp?.({ source, code: reason.code, operation: '解析', retry: retryResolve });
+      }
       notify(message, 'error');
     } finally {
       locks.current.delete(id);
@@ -180,7 +184,7 @@ export function CleanLibrary({ ref, items, folders, tags: catalogTags, tasks, ac
         setDialog({ kind: 'edit', item: updated });
         setEditResolve('done');
       }
-    }, !inEditor).finally(() => {
+    }, !inEditor, () => resolve(item)).finally(() => {
       if (inEditor) setEditResolve(current => current === 'pending' ? 'idle' : current);
     });
   }

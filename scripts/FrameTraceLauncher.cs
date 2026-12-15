@@ -11,8 +11,8 @@ using System.Text;
 [assembly: AssemblyCompany("Panlus Jing")]
 [assembly: AssemblyProduct("FrameTrace")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 Panlus Jing")]
-[assembly: AssemblyVersion("1.1.4.0")]
-[assembly: AssemblyFileVersion("1.1.4.0")]
+[assembly: AssemblyVersion("1.1.5.0")]
+[assembly: AssemblyFileVersion("1.1.5.0")]
 
 namespace FrameTraceDesktop
 {

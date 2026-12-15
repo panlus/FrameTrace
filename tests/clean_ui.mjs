@@ -60,6 +60,34 @@ function words(node) {
   if (Array.isArray(node)) return node.map(words).join('');
   return typeof node === 'object' ? words(node.props?.children) : String(node);
 }
+test('platform help follows all eleven sources and distinguishes note links from short links', () => {
+  const api = { URL, module: { exports: {} } };
+  vm.runInNewContext(transformSync(read('api.ts'), { loader: 'ts', format: 'cjs' }).code, api);
+  const context = { URL, module: { exports: {} }, require: name => {
+    if (name === '../api') return api.module.exports;
+    if (name === 'react/jsx-runtime') return require(name);
+    if (name === 'react') return { useState: value => [value, () => {}] };
+    return new Proxy({}, { get: (_, key) => String(key) });
+  } };
+  vm.runInNewContext(transformSync(read('clean/PlatformGuide.tsx'), { loader: 'tsx', format: 'cjs', jsx: 'automatic' }).code, context);
+  const { guideSource, isNoteShort, PlatformGuide } = context.module.exports;
+  for (const [source, domain] of Object.entries({
+    youtube: 'youtu.be', bilibili: 'b23.tv', vimeo: 'vimeo.com', douyin: 'v.douyin.com',
+    xiaohongshu: 'www.xiaohongshu.com', mana: 'manamana.net', instagram: 'instagram.com',
+    tiktok: 'www.tiktok.com', x: 'twitter.com', pinterest: 'pinterest.com', reddit: 'v.redd.it',
+  })) {
+    assert.equal(guideSource('分享 https://' + domain + '/example 作品'), source);
+    const tree = PlatformGuide({ request: { source }, health: null });
+    assert.match(words(tree), /收藏/);
+    if (source === 'xiaohongshu') assert.match(words(tree), /直接粘贴分享链接或浏览器地址栏/);
+    if (['bilibili', 'vimeo'].includes(source)) assert.match(words(tree), /Chrome、Edge 或 Firefox/);
+  }
+  assert.equal(isNoteShort('https://xhslink.com/a/demo'), true);
+  for (const url of ['https://www.xiaohongshu.com/explore/abc?from=xhslink.com', 'https://xhslink.com.example/a', 'https://name@xhslink.com/', 'javascript:invalid']) {
+    assert.equal(isNoteShort(url), false);
+  }
+});
+
 const fixture = { id: 7, title: 'Unique title', author: 'Entertainment', url: 'https://example.com/video', source: 'youtube', verified: true, duration: 166, created_at: '2026-10-31', description_snippet: 'Short summary', tags: ['tag'], notes: '' };
 test('library duration formatting covers unknown, minutes and hours', () => {
   const { durationLabel } = cardHarness();

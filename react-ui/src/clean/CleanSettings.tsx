@@ -57,7 +57,7 @@ function isLoopbackBaseUrl(url: string): boolean {
   return value.startsWith('http://127.0.0.1:') || value.startsWith('http://localhost:') || value.startsWith('http://[::1]:');
 }
 
-export function CleanSettings({ updates, settings, onSaved, notify, reload }: { updates: ReturnType<typeof useUpdates>; settings: SettingsResponse | null; onSaved: (value: SettingsResponse) => void; notify: Notify; reload: () => void }) {
+export function CleanSettings({ openGuide, updates, settings, onSaved, notify, reload }: { openGuide: () => void; updates: ReturnType<typeof useUpdates>; settings: SettingsResponse | null; onSaved: (value: SettingsResponse) => void; notify: Notify; reload: () => void }) {
   const { palette: beamPalette, setPalette: setBeamPalette } = useBeamPalette();
   const [draft, setDraft] = useState<Settings | null>(settings?.settings ?? null); const [busy, setBusy] = useState(false); const [pickingDir, setPickingDir] = useState(false); const lock = useRef(false);
   const [reset, setReset] = useState(false); const [error, setError] = useState('');
@@ -342,7 +342,7 @@ export function CleanSettings({ updates, settings, onSaved, notify, reload }: { 
   const hiddenDraftCount = Math.max(0, draftModels.length - recommendedDraftModels.length);
   const visibleDraftModels = draftShowAll || recommendedDraftModels.length === 0 ? draftModels : recommendedDraftModels;
 
-  if (!settings || !draft) return <section className="clean-page"><header className="clean-heading"><h1>设置</h1></header><p role="status">设置尚未读取。</p><Button type="button" onClick={reload}>重新读取</Button></section>;
+  if (!settings || !draft) return <section className="clean-page"><header className="clean-heading"><h1>设置</h1><Button type="button" variant="outline" onClick={openGuide}>支持的平台与设置</Button></header><p role="status">设置尚未读取。</p><Button type="button" onClick={reload}>重新读取</Button></section>;
   const field = <K extends keyof Settings>(key: K, value: Settings[K]) => setDraft(current => current ? { ...current, [key]: value } : current);
   const downloadDirDirty = draft.download_directory.trim() !== settings.settings.download_directory;
   const downloadDirIsDefault = draft.download_directory.trim() === settings.defaults.download_directory;
@@ -357,7 +357,7 @@ export function CleanSettings({ updates, settings, onSaved, notify, reload }: { 
     && (!keyRequired || providerForm.api_key.trim()),
   );
 
-  return <section className="clean-page clean-settings"><header className="clean-heading"><h1>设置</h1></header>
+  return <section className="clean-page clean-settings"><header className="clean-heading"><h1>设置</h1><Button type="button" variant="outline" onClick={openGuide}>支持的平台与设置</Button></header>
     {error && <p role="alert">{error}</p>}
     <Card className="clean-settings-group lg:grid"><CardHeader><h2><SlidersHorizontal aria-hidden="true" size={18} />外观与动态</h2><p>更改即时生效。减少动态也遵循系统偏好。</p></CardHeader><CardContent className="grid max-w-md gap-3.5">
       <label className="flex items-center justify-between gap-4 text-sm">背景坐标网格<HaloSwitch aria-label="背景坐标网格" className={settings.settings.glow_enabled ? 'clean-switch-checked' : undefined} checked={settings.settings.glow_enabled} disabled={busy} onCheckedChange={checked => void persist({ glow_enabled: checked })} /></label>

@@ -145,24 +145,30 @@ class CookieLoader:
         with self._lock:
             try:
                 st = self.path.stat()
-            except OSError:
+            except FileNotFoundError:
                 self._sig = None
                 self._cookies = {}
                 return {}
+            except OSError as exc:
+                raise BridgeError(503, "cookie_unreadable", "无法访问 data/douyin_cookie.txt，请检查读取权限。") from exc
             sig = (st.st_mtime_ns, st.st_size)
             if sig != self._sig:
                 if st.st_size > 256 * 1024:
-                    self._sig = sig
-                    self._cookies = {}
-                    return {}
-                raw = self.path.read_text(encoding="utf-8", errors="replace")
+                    raise BridgeError(503, "cookie_unreadable", "data/douyin_cookie.txt 过大，请仅保存所需字段。")
+                try:
+                    raw = self.path.read_text(encoding="utf-8-sig")
+                except (OSError, UnicodeError) as exc:
+                    raise BridgeError(503, "cookie_unreadable", "请检查 data/douyin_cookie.txt 的读取权限与 UTF-8 编码。") from exc
                 self._cookies = parse_cookie_text(raw)
                 self._sig = sig
             return dict(self._cookies)
 
-    def status(self) -> tuple[bool, bool]:
-        jar = self.load()
-        return bool(jar), bool(jar and pick_uifid(jar) is not None)
+    def status(self) -> tuple[bool, bool, bool]:
+        try:
+            jar = self.load()
+        except BridgeError:
+            return False, False, True
+        return bool(jar), bool(jar and pick_uifid(jar) is not None), False
 
 
 class DouyinEngine:
@@ -225,7 +231,7 @@ class DouyinEngine:
             except DtkError as exc:
                 raise BridgeError(422, "unsupported_url", "抖音短链无法安全展开为受支持的单视频链接。") from exc
             except httpx.HTTPError as exc:
-                raise BridgeError(502, "extraction_failed", "抖音短链展开失败或网络超时。") from exc
+                raise BridgeError(502, "network_error", "抖音短链展开失败，请检查网络后重试。") from exc
         aweme_id = _extract_aweme_id_from_canonical(expanded)
         if not aweme_id:
             raise BridgeError(422, "unsupported_url", "此抖音短链不是单个公开视频作品（暂不支持图文或直播间）。")
@@ -262,13 +268,13 @@ class DouyinEngine:
                 timeout=20.0,
             )
         except DtkError as exc:
-            raise BridgeError(502, "extraction_failed", "抖音接口网络请求失败。") from exc
+            raise BridgeError(502, "network_error", "抖音接口网络请求失败，请检查网络后重试。") from exc
 
-        if resp.status == 403:
+        if resp.status in (401, 403):
             raise BridgeError(
                 503,
                 "cookie_invalid",
-                "抖音风控拒绝了本次请求（403），请更新 data/douyin_cookie.txt 中有效的浏览器 Cookie（需包含 UIFID 或 UIFID_TEMP）。",
+                f"抖音拒绝了请求（{resp.status}），授权可能已失效或访问受限。请先在本机浏览器确认作品可访问。",
             )
         if resp.status != 200 or not resp.body:
             raise BridgeError(502, "extraction_failed", f"抖音详情接口返回异常（HTTP {resp.status}）。")
@@ -287,7 +293,7 @@ class DouyinEngine:
             raise BridgeError(
                 503,
                 "cookie_invalid",
-                "抖音触发风控或返回空数据，请刷新浏览器中的抖音页面并更新 data/douyin_cookie.txt。",
+                "抖音未返回可用详情。授权可能已失效或作品访问受限，请先在本机网页确认。",
             ) from exc
         except DtkError as exc:
             raise BridgeError(502, "extraction_failed", "抖音作品解析失败（作品可能已删除、仅自己可见或结构变更）。") from exc
@@ -348,7 +354,7 @@ class DouyinEngine:
             raise BridgeError(
                 503,
                 "cookie_missing",
-                "未检测到有效的抖音 Cookie（需包含 UIFID 或 UIFID_TEMP），请将浏览器抖音 Cookie 保存到 data/douyin_cookie.txt。",
+                "缺少本机抖音授权。请在 data/douyin_cookie.txt 配置 UIFID 或 UIFID_TEMP，保存后重试。",
             )
         detail = self._run(self._fetch_detail_async(aweme_id, jar), timeout=25.0)
         if not include_streams:
@@ -409,7 +415,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
         if not self._check_auth():
             return
         if self.path == "/health":
-            configured, has_uifid = self.server.engine.cookies.status()
+            configured, has_uifid, unreadable = self.server.engine.cookies.status()
             self._send_json(
                 200,
                 {
@@ -418,6 +424,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
                     "dtk_version": DTK_VERSION,
                     "cookie_configured": configured,
                     "has_uifid": has_uifid,
+                    "cookie_unreadable": unreadable,
                 },
             )
             return

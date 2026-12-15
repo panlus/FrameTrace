@@ -1,4 +1,4 @@
-# FrameTrace 1.1.4 · 从源码运行与打包
+# FrameTrace 1.1.5 · 从源码运行与打包
 
 以下命令从仓库根目录执行。源码不包含 node_modules、前端 dist、外部工具、个人数据及历史快照。若只想试用，先看[安装说明](../README.md)。开发默认界面、整理收藏和阅读已有报告可从第一节开始。要复建完整发行包，请先准备第二节的外部组件，再执行第三、四节。版本号以 `frametrace/__init__.py` 为准。
 
@@ -33,7 +33,7 @@ bash FrameTrace.command
 
 ## 2. 外部组件 / External tools
 
-Git 忽略了 `tools/` 下的本地运行时。请在全新工作目录中按需准备。复建与 1.1.4 内容一致的发行包时，需安装 Git 并准备两份上游源码，避免安装向导出现选项却缺少对应文件。
+Git 忽略了 `tools/` 下的本地运行时。请在全新工作目录中按需准备。复建与 1.1.5 内容一致的发行包时，需安装 Git 并准备两份上游源码，避免安装向导出现选项却缺少对应文件。
 
 ```sh
 git clone https://github.com/imputnet/cobalt.git tools/cobalt
@@ -68,7 +68,7 @@ Windows 发行包使用以下工具。下载后保留原始许可和版本信息
 在独立的源码目录运行，沿用第一节的 PowerShell 变量和已构建的前端。下面的 Python 套件覆盖升级、更新提示、搜索与导出、许可和公共文件暂存。前端命令使用 Node.js 24 的测试名称过滤参数。
 
 ```powershell
-& $python -B -W error -m unittest tests.test_v113_upgrade tests.test_v114_updates tests.test_m6_search_export tests.test_v111_release_packaging tests.test_v112_audit_fixes -v
+& $python -B -W error -m unittest tests.test_v113_upgrade tests.test_v114_updates tests.test_device_feedback tests.test_tiktok_xhs_metadata tests.test_m6_search_export tests.test_v111_release_packaging tests.test_v112_audit_fixes -v
 node --test --test-skip-pattern="^(R3 official audit|installed original source remains byte-identical)" tests/clean_ui.mjs tests/build_v08.mjs tests/halo_r3.mjs tests/react_v01015.mjs tests/react_v01016.mjs tests/react_v01017.mjs tests/react_v01018.mjs
 & $python -B -m tests.smoke_v01011
 ```
@@ -86,7 +86,7 @@ Windows 完整打包需要 Inno Setup 6 的 `ISCC.exe`。脚本会从默认位�
 ```powershell
 $base = & $python -c "import sys; print(sys.base_prefix)"
 & $python -B scripts/build_release.py --python-base $base --out-dir release
-Get-FileHash -Algorithm SHA256 -LiteralPath "release/FrameTrace-Setup-1.1.4.exe","release/FrameTrace-macOS-1.1.4.zip"
+Get-FileHash -Algorithm SHA256 -LiteralPath "release/FrameTrace-Setup-1.1.5.exe","release/FrameTrace-macOS-1.1.5.zip"
 ```
 
-对照 `release/release-manifest-1.1.4.json` 核对两份文件的字节数和 SHA-256。Windows 使用 `--skip-installer` 可跳过 Inno 编译，仍会准备 Windows 暂存目录。非 Windows 主机只走 macOS ZIP 分支。macOS 包不内置 Windows 的运行时和二进制工具。两份包需要分别在目标系统验证，构建通过本身不代表安装通过。重新构建时如依赖版本变化，请同步核对[第三方声明](../THIRD-PARTY-NOTICES.md)和包内许可。
+对照 `release/release-manifest-1.1.5.json` 核对两份文件的字节数和 SHA-256。Windows 使用 `--skip-installer` 可跳过 Inno 编译，仍会准备 Windows 暂存目录。非 Windows 主机只走 macOS ZIP 分支。macOS 包不内置 Windows 的运行时和二进制工具。两份包需要分别在目标系统验证，构建通过本身不代表安装通过。重新构建时如依赖版本变化，请同步核对[第三方声明](../THIRD-PARTY-NOTICES.md)和包内许可。

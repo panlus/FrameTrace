@@ -3,12 +3,15 @@ from __future__ import annotations
 
 import html
 import io
+import logging
 import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
+from collections.abc import Iterator
 import zipfile
 from datetime import datetime
 from html.parser import HTMLParser
@@ -616,13 +619,14 @@ def _md_to_safe_html(text: str) -> str:
     return "".join(sanitizer.out)
 
 
-def find_chromium_browser() -> Path | None:
+def _chromium_browsers() -> Iterator[Path]:
     """Locate an installed Chromium/Edge executable for offline headless PDF printing."""
     override = os.environ.get("FRAMETRACE_PDF_BROWSER", "").strip()
     if override:
         candidate = Path(override)
         if candidate.is_file():
-            return candidate
+            yield candidate
+        return  # An explicit PDF browser is exclusive.
 
     candidates: list[Path] = []
     if sys.platform == "win32":
@@ -648,14 +652,19 @@ def find_chromium_browser() -> Path | None:
                 app_root / "Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
                 app_root / "Chromium.app/Contents/MacOS/Chromium",
             ])
-    for path in candidates:
-        if path.is_file():
-            return path
     for name in ("msedge", "chrome", "chromium", "chromium-browser", "google-chrome"):
         found = shutil.which(name)
         if found:
-            return Path(found)
-    return None
+            candidates.append(Path(found))
+    seen = set()
+    for path in candidates:
+        if path.is_file() and path.resolve() not in seen:
+            seen.add(path.resolve())
+            yield path
+
+
+def find_chromium_browser() -> Path | None:
+    return next(_chromium_browsers(), None)
 
 
 def export_capabilities() -> dict:
@@ -1452,60 +1461,126 @@ def build_report_print_html(
     return "\n".join(parts)
 
 
+def _complete_print(data: bytes, title: str) -> bool:
+    """Check Chromium's single-revision print output before recovering a failed process."""
+    if len(data) < 512 or not data.startswith(b"%PDF-"):
+        return False
+    end = re.search(rb"startxref\s+([0-9]{1,15})\s+%%EOF\s*\Z", data[-128:])
+    if not end:
+        return False
+    offset = int(end[1])
+    # Chromium emits a classic xref table. A tail alone doesn't establish
+    # completeness: check the declared rows against their object offsets.
+    table = data[offset:]
+    header = re.match(rb"xref\s+0\s+(\d{1,9})\s+", table)
+    if not header or not re.search(rb"/Type\s*/Page\b", data):
+        return False
+    rows, trailer, info = table[header.end():].partition(b"trailer")
+    entries = rows.splitlines()
+    if not trailer or len(entries) != int(header[1]) or b"/Root " not in info or b"/Type /Catalog" not in data:
+        return False
+    for number, entry in enumerate(entries):
+        if not re.fullmatch(rb"\d{10} \d{5} [nf] *", entry):
+            return False
+        if entry[17:18] == b"n":
+            obj = b"%d %d obj" % (number, int(entry[11:16]))
+            if not data.startswith(obj, int(entry[:10]), offset):
+                return False
+    # A browser error page can itself be a complete PDF. Compare the Skia title
+    # with the document we generated, without logging either value.
+    title = re.sub(r"[ \t\r\n\f]+", " ", title).strip(" ")
+    if not title:
+        return True
+    literal = re.sub(rb"([\\()])", rb"\\\1", title.encode())
+    wide = b"FEFF" + title.encode("utf-16-be").hex().upper().encode()
+    return b"/Title (" + literal + b")" in data or b"/Title <" + wide + b">" in data
+
+
+def _print_pdf(browsers: list[Path], html_file: Path, title: str, timeout: float) -> bytes:
+    deadline = time.monotonic() + timeout
+    failures = []
+    code = "pdf_timeout"
+    for i, browser in enumerate(browsers):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        until = time.monotonic() + remaining / (len(browsers) - i)
+        name = {"msedge": "Edge", "microsoft edge": "Edge", "chrome": "Chrome",
+                "google chrome": "Chrome", "google-chrome": "Chrome", "chromium": "Chromium",
+                "chromium-browser": "Chromium"}.get(browser.stem.lower(), "指定浏览器")
+        work = html_file.parent / f"attempt-{i}"
+        work.mkdir()
+        pdf_file = work / "report.pdf"
+        cmd = [
+            str(browser), "--headless=new", "--disable-gpu", "--no-first-run",
+            "--no-default-browser-check", "--disable-extensions", "--disable-background-networking",
+            "--disable-sync", "--no-pdf-header-footer", f"--user-data-dir={work / 'profile'}",
+            f"--print-to-pdf={pdf_file}", html_file.as_uri(),
+        ]
+        rc = None
+        valid = None
+        try:
+            proc = subprocess.run(
+                cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                timeout=max(0.01, until - time.monotonic()),
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            rc = proc.returncode
+            code, stage = "pdf_render_failed", "未生成文件"
+            # Some launchers exit just before the final write or file unlock.
+            grace = min(until, time.monotonic() + 0.8)
+            while True:
+                try:
+                    data = pdf_file.read_bytes()
+                    if _complete_print(data, title):
+                        valid = data
+                        stage = "校验通过"
+                        break
+                    stage = "文件校验失败"
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    stage = "读取失败"
+                delay = grace - time.monotonic()
+                if delay <= 0:
+                    break
+                time.sleep(min(0.1, delay))
+        except subprocess.TimeoutExpired:
+            code, stage = "pdf_timeout", "渲染超时"
+        except OSError as exc:
+            code, stage = "pdf_exec_failed", f"启动失败（系统码 {exc.errno}）"
+        if valid is None or rc:
+            reason = f"{name} {stage}，退出码 {rc if rc is not None else '无'}，{'有' if pdf_file.is_file() else '无'}产物"
+            logging.getLogger(__name__).warning("PDF %s", reason)
+            failures.append(reason)
+        if valid is not None:
+            return valid
+    detail = "。".join(failures) or "生成超时"
+    raise ExportError(code, f"PDF 导出失败。{detail}。请使用浏览器打印。")
+
+
 def export_pdf_file(store: LibraryStore, report_id: int, *, include_transcript: bool = True, timeout: float = 45.0) -> dict:
     report = store.get_report(report_id)
     if report is None:
         raise ExportError("not_found", "此分析报告不存在或已删除。")
     if _markdown_lib is None:
         raise ExportError("pdf_markdown_missing", "本机缺少 Python markdown 库，无法服务端生成 PDF；请改用浏览器打印。")
-    browser = find_chromium_browser()
-    if browser is None:
-        raise ExportError("pdf_browser_missing", "未检测到本机 Microsoft Edge 或 Google Chrome，无法离线生成 PDF；请改用浏览器打印。")
+    browsers = list(_chromium_browsers())
+    if not browsers:
+        reason = ("指定的 PDF 浏览器不可用" if os.environ.get("FRAMETRACE_PDF_BROWSER", "").strip()
+                  else "未检测到本机 Microsoft Edge 或 Google Chrome")
+        raise ExportError("pdf_browser_missing", f"{reason}，请改用浏览器打印。")
 
-    with tempfile.TemporaryDirectory(prefix="frametrace-pdf-", ignore_cleanup_errors=True) as tmp:
-        tmp_path = Path(tmp)
-        profile_dir = tmp_path / "profile"
-        profile_dir.mkdir(exist_ok=True)
-        html_file = tmp_path / "report.html"
-        pdf_file = tmp_path / "report.pdf"
-        html_doc = build_report_print_html(
-            store, report, asset_dir=tmp_path, include_transcript=include_transcript,
-        )
-        html_file.write_text(html_doc, encoding="utf-8")
-
-        cmd = [
-            str(browser),
-            "--headless=new",
-            "--disable-gpu",
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--disable-extensions",
-            "--disable-background-networking",
-            "--disable-sync",
-            "--no-pdf-header-footer",
-            f"--user-data-dir={profile_dir}",
-            f"--print-to-pdf={pdf_file}",
-            html_file.as_uri(),
-        ]
-        kwargs: dict = {
-            "capture_output": True,
-            "text": True,
-            "timeout": timeout,
-        }
-        if sys.platform == "win32":
-            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        try:
-            proc = subprocess.run(cmd, **kwargs)
-        except subprocess.TimeoutExpired as exc:
-            raise ExportError("pdf_timeout", "PDF 生成超时，请稍后重试或改用浏览器打印。") from exc
-        except OSError as exc:
-            raise ExportError("pdf_exec_failed", f"无法启动本机无头浏览器生成 PDF：{exc}") from exc
-
-        if proc.returncode != 0 or not pdf_file.is_file():
-            raise ExportError("pdf_render_failed", "本机无头浏览器渲染 PDF 失败，请稍后重试或改用浏览器打印。")
-        pdf_bytes = pdf_file.read_bytes()
-        if not pdf_bytes.startswith(b"%PDF-") or len(pdf_bytes) < 512:
-            raise ExportError("pdf_render_failed", "生成的 PDF 文件无效，请重试或改用浏览器打印。")
+    try:
+        with tempfile.TemporaryDirectory(prefix="frametrace-pdf-", ignore_cleanup_errors=True) as tmp:
+            html_file = Path(tmp) / "report.html"
+            html_doc = build_report_print_html(
+                store, report, asset_dir=html_file.parent, include_transcript=include_transcript,
+            )
+            html_file.write_text(html_doc, encoding="utf-8")
+            pdf_bytes = _print_pdf(browsers, html_file, report["title"], timeout)
+    except OSError as exc:
+        raise ExportError("pdf_render_failed", f"PDF 临时文件操作失败（系统码 {exc.errno}），请使用浏览器打印。") from None
 
     stem = safe_export_stem(report)
     filename = f"{stem}.pdf"

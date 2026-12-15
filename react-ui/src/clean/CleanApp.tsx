@@ -10,7 +10,8 @@ import { createPortal } from 'react-dom';
 import { BrandMark } from '../components/BrandMark';
 import { HaloPolishedNotification } from '../components/ui/halo-notification';
 import type { AnalyzeOptions, Bookmark, Folder, Health, Notify, PipelineTask, ReportFocusTarget, SettingsResponse, View } from '../types';
-import { type CardActions } from './CleanCard';
+import type { CardActions } from './CleanCard';
+import { PlatformGuide, guideSource, type GuideRequest } from './PlatformGuide';
 import { Button } from '../components/ui/button';
 import { BeamHover, BeamPaletteContext, Choice, CleanDialog, DialogFormActions, DialogNoticeHost, loadBeamPalette, saveBeamPalette, type BeamPalette } from './CleanControls';
 import { CleanAnalyzeDialog } from './CleanAnalyzeDialog';
@@ -117,6 +118,7 @@ export function CleanApp() {
     saveBeamPalette(next);
   }, []);
   const beamPaletteCtx = useMemo(() => ({ palette: beamPalette, setPalette: setBeamPalette }), [beamPalette, setBeamPalette]);
+  const [guide, setGuide] = useState<GuideRequest | null>(null);
   const [retryUrl, setRetryUrl] = useState<string | null>(null);
   const [analyzeBookmark, setAnalyzeBookmark] = useState<Bookmark | null>(null);
   const [pipelineTasks, setPipelineTasks] = useState<PipelineTask[]>([]);
@@ -269,6 +271,10 @@ export function CleanApp() {
     }
   }, [replaceItem, changed, notify]);
   const actions: CardActions = {
+    platformHelp: guide => {
+      setShowTasks(false);
+      setGuide(guide);
+    },
     retryDownload: item => {
       if (item.url.startsWith('https://vimeo.com/') || item.url.startsWith('https://www.bilibili.com/video/')) {
         setShowTasks(false);
@@ -278,7 +284,13 @@ export function CleanApp() {
     download: async (item, options) => {
       if (pending.current.has(item.url)) return; pending.current.add(item.url);
       try { const result = await api.download(item.url, options); downloads.refresh(); setShowAnalysisTasks(false); setShowTasks(true); notify(result.task.message || '下载任务已提交。'); }
-      catch (reason) { notify(errorMessage(reason), 'error'); } finally { pending.current.delete(item.url); }
+      catch (reason) {
+        const source = guideSource(item.url);
+        if (source && reason instanceof ApiError) {
+          actions.platformHelp?.({ source, code: reason.code, operation: '下载', retry: () => actions.retryDownload(item) });
+        }
+        notify(errorMessage(reason), 'error');
+      } finally { pending.current.delete(item.url); }
     },
     analyze: item => {
       const saved = bookmarks.find(bookmark => bookmark.url === item.url);
@@ -411,7 +423,7 @@ export function CleanApp() {
           focusNav.current = true; navigate('library'); library.current?.openBookmark(item);
         }} onNavigate={target => { focusNav.current = true; navigate(target); }} onOpenReport={id => navigate('reports', id)} onOpenSearch={() => setSearchOpen(true)} reportsRevision={reportsRevision} bookmarks={bookmarks} folders={folders} tasks={downloads.tasks} actions={actions} replaceItem={replaceItem} notify={notify} /></div>
         {view === 'reports' && <CleanReports bookmarks={bookmarks} folders={folders} selected={report} onSelect={id => { setReportFocus(null); navigate('reports', id); }} onAnalyze={bookmark => setAnalyzeBookmark(bookmark)} onLocateBookmark={locateBookmark} onAdoptTag={adoptReportTag} onReportsChanged={changed} notify={notify} revision={reportsRevision} focusTarget={reportFocus} onConsumeFocus={() => setReportFocus(null)} exportPdfSupported={health?.capabilities.export_pdf !== false} />}
-        {view === 'settings' && <CleanSettings updates={updates} settings={settings} onSaved={next => {
+        {view === 'settings' && <CleanSettings openGuide={() => setGuide({})} updates={updates} settings={settings} onSaved={next => {
           const dirChanged = next.settings.download_directory !== settings?.settings.download_directory;
           setSettings(next);
           if (dirChanged) {
@@ -431,6 +443,7 @@ export function CleanApp() {
           <Button asChild size="sm"><a href={release.url} target="_blank" rel="noopener noreferrer">{release.platform ? '下载 ' + release.platform + ' 版' : '查看发布页'}</a></Button>
         </div>
       </CleanDialog>}</AnimatePresence>
+      {guide && <PlatformGuide request={guide} health={health} close={() => setGuide(null)} />}
       {retryUrl && <RetryDownloadDialog key={retryUrl} url={retryUrl} download={actions.download} close={() => setRetryUrl(null)} />}
       <AnimatePresence initial={false}>{searchOpen && <CleanSearchDialog
         onClose={() => setSearchOpen(false)}

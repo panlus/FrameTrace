@@ -20,6 +20,18 @@ class DouyinBridgeError(ToolError):
     """The local Douyin bridge failed to start or answer."""
 
 
+def _bridge_error(doc: dict, status: int) -> ToolError:
+    code = doc.get("code")
+    if code not in ("unsupported_url", "unsupported_content", "timed_out", "cookie_missing",
+                    "cookie_invalid", "cookie_unreadable", "no_stream", "network_error",
+                    "size_out_of_range", "download_failed", "internal_error"):
+        code = "extraction_failed"
+    message = doc.get("message")
+    if not isinstance(message, str) or not message.strip():
+        message = f"本机抖音解析服务返回 HTTP {status}。"
+    return ToolError(message[:400], code)
+
+
 class DouyinAPI:
     def __init__(self, process, port: int, token: str):
         self.process = process
@@ -30,7 +42,7 @@ class DouyinAPI:
 
     def _conn(self, *, timeout: float = 25.0) -> http.client.HTTPConnection:
         if self.process is not None and self.process.poll() is not None:
-            raise DouyinBridgeError("本机抖音解析服务已停止。", "tool_missing")
+            raise DouyinBridgeError("本机抖音解析服务已停止，请完全退出帧迹后重开。", "douyin_stopped")
         return http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
 
     def _headers(self, *, json_body: bool = False) -> dict[str, str]:
@@ -55,13 +67,7 @@ class DouyinAPI:
             if not isinstance(document, dict):
                 raise ValueError("Invalid bridge response")
             if response.status != 200 or document.get("ok") is False:
-                code = document.get("code")
-                if code not in ("unsupported_url", "timed_out", "tool_missing", "extraction_failed"):
-                    code = "extraction_failed"
-                message = document.get("message")
-                if not isinstance(message, str) or not message.strip():
-                    message = f"本机抖音解析服务返回 HTTP {response.status}。"
-                raise ToolError(message[:400], code)
+                raise _bridge_error(document, response.status)
             return document
         except ToolError:
             raise
@@ -93,14 +99,11 @@ class DouyinAPI:
             response = conn.getresponse()
             if response.status != 200:
                 raw = response.read(16 * 1024)
-                message = f"抖音视频下载失败（HTTP {response.status}）。"
                 try:
                     doc = json.loads(raw.decode("utf-8"))
-                    if isinstance(doc, dict) and isinstance(doc.get("message"), str) and doc["message"].strip():
-                        message = doc["message"].strip()[:400]
                 except (ValueError, UnicodeError):
-                    pass
-                raise ToolError(message)
+                    doc = {}
+                raise _bridge_error(doc if isinstance(doc, dict) else {}, response.status)
             meta_b64 = response.getheader("X-Douyin-Meta")
             if metadata is not None and isinstance(meta_b64, str) and len(meta_b64) <= 8192:
                 try:

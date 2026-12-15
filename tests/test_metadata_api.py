@@ -84,7 +84,7 @@ class MetadataApiTests(unittest.TestCase):
         self.assertEqual(self.get(item), item)
         health = request(self.server, "GET", "/api/health")
         self.assertFalse(health["capabilities"]["metadata_resolution"])
-        self.assertEqual(health["version"], "1.1.4")
+        self.assertEqual(health["version"], "1.1.5")
 
     def test_timeout_and_extractor_failure_are_atomic(self):
         item = self.save(notes="keep", tags=["keep"])

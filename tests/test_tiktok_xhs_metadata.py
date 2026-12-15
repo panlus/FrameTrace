@@ -60,6 +60,17 @@ class TikTokXiaohongshuMetadataTests(unittest.TestCase):
         self.assertEqual(args[-2:], ["--", TIKTOK_CANON])
         self.assertIsNotNone(resolver.confirmed(TIKTOK_RAW))
 
+    def test_xiaohongshu_share_text_keeps_note_and_access_parameters(self):
+        shared = XHS_URL.replace("/explore/", "/discovery/item/")
+        resolver = Resolver("mock-yt-dlp")
+        payload = {"webpage_url": XHS_URL, "title": "Fixture", "duration": 45}
+        with patch("frametrace.tools.subprocess.run", return_value=_completed(payload)) as run, \
+                patch("frametrace.tools._xhs_page_fields", return_value=None):
+            result = resolver.discover(f"分享一条视频笔记 {shared} 复制后查看", "youtube")
+        self.assertEqual(result["status"], "resolved")
+        self.assertEqual(result["items"][0]["url"], XHS_URL)
+        self.assertEqual(run.call_args.args[0][-2:], ["--", XHS_URL])
+
     def test_xiaohongshu_preserves_xsec_token_and_applies_optional_page_fields(self):
         payload = {
             "webpage_url": f"https://www.xiaohongshu.com/explore/{XHS_ID}",

@@ -21,7 +21,7 @@ from urllib.request import Request, urlopen
 from .download_files import checked_path, media_file, publish_media, safe_basename
 from .cobalt import CobaltFetchError, CompatibilityError
 from .sources import POST_ROUTES, parse_video_url
-from .tools import Resolver, ToolError, _mana_video_data, _mana_video_id, _xhs_note_id, _xhs_page_data
+from .tools import Resolver, ToolError, douyin_unavailable, _mana_video_data, _mana_video_id, _xhs_note_id, _xhs_page_data
 
 
 PROGRESSIVE_FORMAT = "best[ext=mp4]/best"
@@ -469,6 +469,7 @@ class DownloadManager:
         self.executable = executable
         self.cobalt = None
         self.douyin_api = None
+        self.douyin_state = "disabled"
         self.store = store
         if store is not None and store.download_directory != self.directory:
             raise ValueError("下载任务和数据库必须使用同一下载目录。")
@@ -694,6 +695,8 @@ class DownloadManager:
                 raise ValueError("browser_cookies 仅接受 null、chrome、edge 或 firefox。")
             if video["source"] not in ("bilibili", "vimeo"):
                 raise ValueError("浏览器登录状态仅允许用于 Bilibili 或 Vimeo 的本次下载。")
+        if video["source"] == "douyin" and self.douyin_api is None:
+            raise douyin_unavailable(self.douyin_state)
         if (not self.executable
                 and not (self.cobalt and not browser_cookies and video["source"] in (*POST_ROUTES, "vimeo"))
                 and not (self.douyin_api and not browser_cookies and video["source"] == "douyin")
@@ -707,8 +710,6 @@ class DownloadManager:
             if not re.fullmatch(r"https://www\.xiaohongshu\.com/explore/[0-9a-f]{24}/?(?:\?[^#]*)?", video["url"]):
                 raise ToolError("小红书下载仅支持公开的单篇 explore 笔记链接。")
         elif video["source"] == "douyin":
-            if not self.douyin_api:
-                raise ToolError("本机抖音解析服务不可用。")
             if not (re.fullmatch(r"https://www\.douyin\.com/video/[1-9][0-9]{14,21}", video["url"])
                     or re.fullmatch(r"https://v\.douyin\.com/[A-Za-z0-9_-]{4,32}/?", video["url"])):
                 raise ToolError("抖音下载仅支持公开的单视频链接或 v.douyin.com 分享短链。")
@@ -729,6 +730,11 @@ class DownloadManager:
             if self._closing:
                 self._slots.release()
                 raise ToolError("服务正在停止，无法创建新任务。")
+            if video["source"] == "douyin":
+                for existing in self._tasks.values():
+                    if existing["url"] == video["url"] and existing["status"] in ("queued", "running", "cancelling"):
+                        self._slots.release()
+                        return dict(existing)
             # Retain a bounded task history. Completed files remain on disk.
             if len(self._tasks) >= 100:
                 for key, item in list(self._tasks.items()):
@@ -1073,7 +1079,7 @@ class DownloadManager:
                 self._tasks[task_id].update(status="completed", message="下载完成。文件已保存；此操作不会添加到资料库。",
                                            files=relative_files, bytes=sum(path.stat().st_size for path in files))
         except ToolError as exc:
-            self._update(task_id, status="failed", message=str(exc))
+            self._update(task_id, status="failed", message=str(exc), error_code=exc.code)
         except (OSError, ValueError, sqlite3.Error):
             self._update(task_id, status="failed", message="下载进程或文件写入失败，请检查 tools/yt-dlp 与当前下载目录权限。")
         finally:

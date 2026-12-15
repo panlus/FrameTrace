@@ -1,4 +1,4 @@
-"""Strict-allowlist release assembler for FrameTrace v1.1.4 (Windows Setup Wizard + macOS portable ZIP).
+"""Strict-allowlist release assembler for FrameTrace v1.1.5 (Windows Setup Wizard + macOS portable ZIP).
 
 Guarantees:
 - Copies ONLY explicitly allowlisted source, verified `frontend/dist`, standalone tools, bundled

@@ -7,13 +7,13 @@ import type { Bookmark, DownloadTask, Health } from '../types';
 import { dismissTask, isActiveTask, isTaskHidden, readDismissedTasks, taskTitle, terminalTask } from '../taskPresentation';
 import { Button } from '../components/ui/button';
 import { HaloProgress } from '../components/ui/halo-progress';
-import { progressPresentation, type CardActions } from './CleanCard';
+import { DownloadGuide, progressPresentation, type CardActions } from './CleanCard';
 import { BeamHover } from './CleanControls';
 
 type DockProps = {
   compact: boolean; open: boolean; onOpenChange: (open: boolean) => void;
   downloads: ReturnType<typeof useDownloadTasks>; bookmarks: Bookmark[]; health: Health | null;
-  actions: Pick<CardActions, 'openDownload' | 'retryDownload'>; reduced: boolean;
+  actions: Pick<CardActions, 'openDownload' | 'retryDownload' | 'platformHelp'>; reduced: boolean;
 };
 
 export function CleanDownloadDock({ compact, open, onOpenChange, downloads, bookmarks, health, actions, reduced }: DockProps) {
@@ -63,6 +63,7 @@ export function CleanDownloadDock({ compact, open, onOpenChange, downloads, book
     {tasks.map(task => {
       const title = taskTitle(task, bookmarks);
       const busy = requests[task.id] === '' || task.status === 'cancelling';
+      const alreadyRunning = downloads.tasks.some(other => other.url === task.url && isActiveTask(other));
       const heading = <h3 title={title} className="m-0 line-clamp-2 font-semibold">{title}</h3>;
       return <article key={task.id} className="grid min-w-0 gap-1 border-b border-border px-1 py-1.5 last:border-0" data-task-id={task.id} data-status={task.status}>
         {task.status === 'completed' ? <details className="group text-xs leading-4">
@@ -80,6 +81,7 @@ export function CleanDownloadDock({ compact, open, onOpenChange, downloads, book
         </>}
         {task.status === 'running' && task.phase === 'downloading' && <HaloProgress indicatorClassName="from-cyan-300 to-sky-400" {...progressPresentation(task)} />}
         {isActiveTask(task) && requests[task.id] && <p role="alert" className="m-0 text-xs">{requests[task.id]}</p>}
+        <DownloadGuide task={task} actions={actions} disabled={alreadyRunning} />
         <div className="flex items-center gap-1">
           {task.status === 'queued' && <span className="mr-auto text-xs text-muted-foreground">排队中</span>}
           {supported && isActiveTask(task) && <Button size="sm" variant="outline" disabled={busy} onClick={() => void cancel(task)}>{busy ? '取消中…' : requests[task.id] ? '重试取消' : '取消下载'}</Button>}
@@ -89,7 +91,7 @@ export function CleanDownloadDock({ compact, open, onOpenChange, downloads, book
             <Button size="sm" variant="outline" className="px-2 text-xs" aria-label="打开目录" title="打开目录"
               onClick={() => actions.openDownload(task.id, 'folder')}>目录</Button>
           </>}
-          {['failed', 'error'].includes(task.status) && <Button size="sm" variant="outline" onClick={() => actions.retryDownload(task)}>重新下载</Button>}
+          {['failed', 'error'].includes(task.status) && <Button size="sm" variant="outline" disabled={alreadyRunning} onClick={() => actions.retryDownload(task)}>重新下载</Button>}
           {terminalTask(task) && <Button size="icon-sm" variant="ghost" className="ml-auto" title="隐藏任务记录（保留文件）" aria-label="隐藏任务记录（保留文件）" onClick={() => setDismissed(current => dismissTask(task, current))}><EyeOff aria-hidden="true" /></Button>}
         </div>
       </article>;

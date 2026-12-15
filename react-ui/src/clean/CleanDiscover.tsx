@@ -4,15 +4,16 @@ import { sortBookmarks } from '../librarySort';
 import { cardThumbnail } from '../thumbnails';
 import { taskForUrl } from '../taskPresentation';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { api, errorMessage, isAbort, safeExternalUrl } from '../api';
+import { ApiError, api, errorMessage, isAbort, safeExternalUrl } from '../api';
 import { mergeDiscoveredBookmark } from '../metadata';
 import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { BrandMark } from '../components/BrandMark';
 import type { Bookmark, DiscoverResponse, DownloadTask, Folder, Notify, ReportSummary, VideoItem, View } from '../types';
-import { CleanCard, type CardActions } from './CleanCard';
+import { CleanCard, needsDouyinGuide, type CardActions } from './CleanCard';
 import { BeamHover, HaloButton, MediaCard, SearchField, providers } from './CleanControls';
 import { formatLocalShortTime } from './formatTime';
+import { guideSource, isNoteShort } from './PlatformGuide';
 import { SupportedPlatformStrip } from './PlatformIcons';
 import { cleanModelName } from './reportGrouping';
 
@@ -66,8 +67,8 @@ const WORKFLOW_STEPS = [
     step: '01',
     key: 'capture',
     icon: Link2,
-    title: '粘贴链接入库',
-    body: '复制任意支持平台视频链接粘贴到上方，自动识别站点、补全元信息并收藏归档。',
+    title: '粘贴链接并收藏',
+    body: '粘贴单条作品链接，点击「解析链接」查看信息，再点「收藏」。关键词只搜 YouTube。',
   },
   {
     step: '02',
@@ -189,16 +190,30 @@ export function CleanDiscover({
       const response = resolveId ? await api.resolveBookmark(resolveId) : await api.saveBookmark(item);
       setResult(old => old ? {
         ...old,
+        ...(resolveId && item.source === 'douyin' && old.items.some(current => current.url === item.url)
+          ? { status: 'resolved' as const, message: '已更新抖音作品信息。', error_code: undefined } : {}),
         items: old.items.map(current => current.url === item.url ? mergeDiscoveredBookmark(current, response.item) : current),
       } : old);
       replaceItem(response.item);
       notify('收藏已同步；笔记、标签和收藏夹保留。', 'success');
     } catch (reason) {
+      if (item.source === 'douyin' && resolveId && reason instanceof ApiError) {
+        setResult(old => old && old.items.some(current => current.url === item.url) ?
+          { ...old, status: 'unverified', message: reason.message, error_code: reason.code } : old);
+      }
       notify(errorMessage(reason), 'error');
     } finally {
       pending.current.delete(item.url);
       setSaving([...pending.current]);
     }
+  }
+
+  const douyinItem = result?.status === 'unverified' && result.items[0]?.source === 'douyin' ? result.items[0] : null;
+  function retryDouyin() {
+    if (!douyinItem) return;
+    const id = bookmarks.find(bookmark => bookmark.url === douyinItem.url)?.id ?? douyinItem.bookmark_id;
+    if (id) void save(douyinItem, id);
+    else void search(douyinItem.url);
   }
 
   const external = safeExternalUrl(result?.external_url);
@@ -240,7 +255,10 @@ export function CleanDiscover({
   }, [exploring, recentReports]);
 
   const bookmarkMap = useMemo(() => new Map(bookmarks.map(item => [item.id, item])), [bookmarks]);
-  const isUrlInput = looksLikeUrl(query);
+  const platform = guideSource(query);
+  const isUrlInput = Boolean(platform) || looksLikeUrl(query);
+  const shortNote = result?.status === 'unverified' && result.items[0]?.source === 'xiaohongshu' && isNoteShort(result.items[0].url);
+  const failedSource = result?.status === 'unverified' ? result.items[0]?.source : error ? platform : undefined;
 
   function bookmarkThumbSources(item: Bookmark): (string | null | undefined)[] {
     const isDownloaded = Boolean(item.downloaded || item.download?.status === 'completed');
@@ -288,7 +306,7 @@ export function CleanDiscover({
                 engagedStrength={1}
                 beamDuration={3.8}
                 aria-label="发现视频"
-                placeholder="粘贴任意支持平台视频链接自动识别并收藏入库…"
+                placeholder="粘贴链接后解析，或输入关键词搜 YouTube…"
                 value={query}
                 onChange={event => {
                   setQuery(event.target.value);
@@ -297,12 +315,14 @@ export function CleanDiscover({
                 onClear={returnToExplore}
               />
               <HaloButton type="submit" className="clean-capture-cta" isLoading={busy} loadingText="解析中…">
-                {isUrlInput ? '解析链接' : '解析入库'}
+                {isUrlInput ? '解析链接' : '搜索 YouTube'}
               </HaloButton>
               {busy && <BeamHover><Button className="clean-control rounded-lg" type="button" variant="outline" onClick={() => resetSearch()}>取消查询</Button></BeamHover>}
             </form>
             <div className="clean-capture-platforms">
-              <span className="clean-capture-platforms-label">自动识别</span>
+              <Button type="button" variant="ghost" size="sm" className="px-1 text-xs"
+                onClick={() => actions.platformHelp?.({ source: platform })}>支持的平台与设置</Button>
+              <span className="clean-capture-platforms-label">可识别链接</span>
               <SupportedPlatformStrip />
             </div>
           </div>
@@ -454,8 +474,14 @@ export function CleanDiscover({
 
     {(error || result) && <div className="flex flex-wrap items-center gap-3">
       <p className="m-0 text-sm" role={error || result?.status === 'error' ? 'alert' : 'status'}>
-        {error || result?.message} {external && <a href={external} target="_blank" rel="noopener noreferrer">{result?.status === 'external' ? '打开原站搜索' : '在原平台查看'} ↗</a>}
+        {shortNote ? '这条小红书短链未能解析，可先点「收藏」。用浏览器打开，复制跳转后的完整笔记链接再试。' : error || result?.message} {external && <a className="whitespace-nowrap" href={external} target="_blank" rel="noopener noreferrer">{shortNote ? '打开原链接' : result?.status === 'external' ? '打开原站搜索' : '在原平台查看'} ↗</a>}
       </p>
+      {failedSource && <Button type="button" variant="outline"
+        onClick={() => actions.platformHelp?.({ source: failedSource, code: result?.error_code ?? 'failed',
+          operation: '解析', retry: shortNote ? undefined : douyinItem ? retryDouyin : () => void search() })}>
+        {needsDouyinGuide(result?.error_code) ? '配置抖音授权' : '查看平台设置'}</Button>}
+      {shortNote && <Button type="button" variant="secondary" onClick={() => form.current?.querySelector('input')?.select()}>选中原链接</Button>}
+      {douyinItem && <Button type="button" variant="secondary" disabled={saving.includes(douyinItem.url)} onClick={retryDouyin}>重试解析</Button>}
       {(error || result?.status === 'error') && <BeamHover><Button className="clean-control rounded-lg" type="button" variant="secondary" onClick={() => void search()}>重试</Button></BeamHover>}
       <BeamHover><Button className="clean-control rounded-lg" type="button" variant="outline" onClick={returnToExplore}>返回首页</Button></BeamHover>
     </div>}
@@ -464,7 +490,7 @@ export function CleanDiscover({
       const saved = bookmarks.find(bookmark => bookmark.url === item.url);
       const video = saved ? mergeDiscoveredBookmark(item, saved) : item;
       const id = saved?.id ?? item.bookmark_id ?? item.id;
-      return <CleanCard key={item.url} item={video} folders={folders} task={taskForUrl(tasks, item.url)} actions={actions} busy={saving.includes(item.url)} onSave={() => void save(item)} onResolve={id ? () => void save(item, id) : undefined} />;
+      return <CleanCard key={item.url} item={video} shortNote={shortNote} folders={folders} task={taskForUrl(tasks, item.url)} actions={actions} busy={saving.includes(item.url)} onSave={() => void save(item, item.source === 'douyin' && !item.verified ? id : undefined)} onResolve={id ? () => void save(item, id) : undefined} />;
     })}</div>
   </section>;
 }

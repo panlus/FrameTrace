@@ -29,6 +29,15 @@ class ToolError(RuntimeError):
         self.code = code
 
 
+def douyin_unavailable(state: str) -> ToolError:
+    if state == "missing":
+        setup = r".\setup-local-ai.cmd --douyin-only" if os.name == "nt" else "./setup-macos.command"
+        return ToolError(f"未安装抖音组件。请在程序目录运行 {setup}，完成后退出并重开帧迹。", "douyin_missing")
+    if state == "failed":
+        return ToolError("抖音组件启动失败。请完全退出帧迹后重开，再重试。", "douyin_start_failed")
+    return ToolError("抖音组件未启用。请用桌面启动器打开帧迹，或用 --douyin-api 启动服务。", "douyin_disabled")
+
+
 SETUP_MESSAGE = "未检测到可用的 yt-dlp。Windows 请运行项目 setup-yt-dlp.cmd，macOS 请运行 brew install yt-dlp 或放入 tools/yt-dlp，然后重启 FrameTrace；信息补全不需要 ffmpeg。"
 VIMEO_PUBLIC_FAILURE = "Vimeo 公开元数据暂不可用；视频可能受限或网络不可达。可稍后重试或仅收藏链接。"
 OEMBED_MAX_BYTES = 256 * 1024
@@ -545,6 +554,7 @@ class Resolver:
     def __init__(self, executable: str | None, douyin_api=None):
         self.executable = executable
         self.douyin_api = douyin_api
+        self.douyin_state = "disabled"
         self._cache = OrderedDict()
         self._cache_lock = threading.Lock()
 
@@ -572,7 +582,7 @@ class Resolver:
 
     def _douyin_resolve(self, requested_url: str) -> dict:
         if self.douyin_api is None:
-            raise ToolError("未启用本机抖音解析服务，请通过 start-frametrace.cmd 启动或使用 --douyin-api。", "tool_missing")
+            raise douyin_unavailable(self.douyin_state)
         data = self.douyin_api.resolve(requested_url)
         if not isinstance(data, dict):
             raise ToolError("抖音解析服务返回了无效的元数据。")
@@ -996,18 +1006,14 @@ class Resolver:
         is_url = "://" in query or query.lower().startswith(("http:", "https:", "file:", "javascript:", "data:", "ftp:"))
         if is_url:
             video = parse_video_url(query)
-            if (video["source"] == "douyin"
-                    and (urlsplit(video["url"]).hostname or "").lower() == "v.douyin.com"
-                    and self.douyin_api is not None):
-                try:
-                    expanded = self.douyin_api.expand(video["url"])
-                    expanded_video = parse_video_url(expanded)
-                    if expanded_video["source"] == "douyin":
-                        query = expanded_video["url"]
-                        video = expanded_video
-                except (ToolError, SourceError):
-                    pass
             try:
+                if (video["source"] == "douyin" and self.douyin_api is not None
+                        and urlsplit(video["url"]).hostname == "v.douyin.com"):
+                    expanded = self.douyin_api.expand(video["url"])
+                    if not isinstance(expanded, str) or not re.fullmatch(r"https://www\.douyin\.com/video/[1-9][0-9]{14,21}", expanded):
+                        raise ToolError("短链未指向受支持的抖音单视频。", "unsupported_url")
+                    video = parse_video_url(expanded)
+                    query = video["url"]
                 resolved = self.resolve(query)
                 message = "已获取视频信息；平台未提供部分字段。" if resolved["missing_fields"] else "已获取视频信息。"
                 if video["source"] == "vimeo":

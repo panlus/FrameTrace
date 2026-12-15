@@ -11,13 +11,31 @@ import { safeExternalUrl } from '../api';
 import { BeamHover, Choice, FolderChoice, MediaCard, TagChip, providers } from './CleanControls';
 import type { BrowserCookies, DownloadOptions, DownloadTask, Folder, VideoItem } from '../types';
 
+import { guideSource, type GuideRequest } from './PlatformGuide';
+
 export interface CardActions {
+  platformHelp?: (guide: GuideRequest) => void;
   download: (item: Pick<VideoItem, 'url'>, options?: DownloadOptions) => void;
   retryDownload: (item: Pick<VideoItem, 'url'>) => void;
   analyze: (item: VideoItem) => void;
   openDownload: (id: string, action: 'file' | 'folder') => void;
   relinkDownload?: (item: VideoItem) => void;
 }
+export function needsDouyinGuide(code?: string) {
+  return code === 'cookie_missing' || code === 'cookie_invalid' || code === 'cookie_unreadable';
+}
+
+export function DownloadGuide({ task, actions, disabled }: {
+  task?: DownloadTask | null; actions: Pick<CardActions, 'platformHelp' | 'retryDownload'>; disabled?: boolean;
+}) {
+  if (!task || !['failed', 'error'].includes(task.status) || !actions.platformHelp) return null;
+  const source = guideSource(task.url);
+  if (!source) return null;
+  return <Button type="button" variant="outline" size="sm" className="justify-self-start text-xs" disabled={disabled}
+    onClick={() => actions.platformHelp?.({ source, code: task.error_code ?? 'failed', operation: '下载', retry: () => actions.retryDownload(task) })}>
+    {needsDouyinGuide(task.error_code) ? '配置抖音授权' : '查看平台设置'}</Button>;
+}
+
 export function durationLabel(value: number | null | undefined) {
   if (value == null || !Number.isFinite(value) || value < 0) return null;
   const seconds = Math.floor(value);
@@ -43,9 +61,9 @@ export function progressPresentation(task: DownloadTask) {
   return { label: '正在处理…', value: null };
 }
 
-export function CleanCard({ item, folders, task, actions, busy, cardError, onSave, onEdit, onDelete, onResolve, onFolder, onTag, onOpenReport, library = false }: {
+export function CleanCard({ item, folders, task, actions, busy, cardError, onSave, onEdit, onDelete, onResolve, onFolder, onTag, onOpenReport, library = false, shortNote = false }: {
   item: VideoItem; folders: Folder[]; task?: DownloadTask; actions: CardActions; busy?: boolean;
-  library?: boolean; cardError?: string;
+  library?: boolean; shortNote?: boolean; cardError?: string;
   onSave?: () => void; onEdit?: () => void; onDelete?: () => void; onResolve?: () => void;
   onFolder?: (id: number | null) => void; onTag?: (tag: string) => void; onOpenReport?: (reportId: string) => void;
 }) {
@@ -110,6 +128,7 @@ export function CleanCard({ item, folders, task, actions, busy, cardError, onSav
         {description && <p className="m-0 line-clamp-2 text-xs leading-5 text-muted-foreground" title={description}>{description}</p>}
         {item.tags && item.tags.length > 0 && <div className="flex min-w-0 flex-wrap gap-1">{item.tags.map(tag => onTag ? <TagChip key={tag} tag={tag} label={`筛选标签 ${tag}`} onClick={() => onTag(tag)} /> : <Badge key={tag} variant="secondary">{tag}</Badge>)}</div>}
         {currentTask && currentTask.status !== 'completed' && <div role="status">{inProgress ? <HaloProgress indicatorClassName="from-cyan-300 to-sky-400" {...progressPresentation(currentTask)} /> : <p className="m-0 line-clamp-2 text-xs text-muted-foreground" title={currentTask.message}>{currentTask.message}</p>}</div>}
+        <DownloadGuide task={currentTask} actions={actions} disabled={busy || inProgress} />
         {cardError && <p className="m-0 text-xs" role="alert">{cardError}</p>}
       </CardContent>
       <CardFooter className="clean-library-footer mt-auto flex-col items-stretch gap-2 px-3.5">
@@ -172,12 +191,13 @@ export function CleanCard({ item, folders, task, actions, busy, cardError, onSav
     </CardHeader>
     <CardContent className="grid min-w-0 gap-2 px-4">
       {(item.description_snippet || item.summary) && <p className="m-0 line-clamp-2 text-xs text-muted-foreground">{item.description_snippet || item.summary}</p>}
+      <DownloadGuide task={task} actions={actions} disabled={busy || running} />
       {task && task.status !== 'completed' && <div role="status">{running ? <HaloProgress indicatorClassName="from-cyan-300 to-sky-400" {...progressPresentation(task)} /> : <p className="m-0 line-clamp-2 text-xs text-muted-foreground">{task.message}</p>}</div>}
     </CardContent>
     <CardFooter className="mt-auto flex-col items-stretch gap-2 px-4">
       <div className="flex flex-wrap items-center gap-2" role="group" aria-label="主要操作">
       {onSave && <Button type="button" variant="secondary" className="h-9 rounded-lg px-3 text-xs font-medium" disabled={busy} onClick={onSave}>{item.saved ? '更新收藏元数据' : '收藏'}</Button>}
-      <Button type="button" variant="outline" className="h-9 rounded-lg px-3 text-xs font-medium" disabled={busy || Boolean(running)} onClick={() => actions.download(item)}>{task?.status === 'cancelling' ? '取消中…' : '下载'}</Button>
+      {!shortNote && <Button type="button" variant="outline" className="h-9 rounded-lg px-3 text-xs font-medium" disabled={busy || Boolean(running)} onClick={() => actions.download(item)}>{task?.status === 'cancelling' ? '取消中…' : task?.status === 'failed' ? '重新下载' : '下载'}</Button>}
       <Button type="button" variant="outline" className="h-9 rounded-lg px-3 text-xs font-medium" onClick={() => actions.analyze(item)}>分析 / 报告</Button>
       {url && <a className="clean-source-action ml-auto inline-flex items-center whitespace-nowrap text-xs" href={url} target="_blank" rel="noopener noreferrer">原始来源 ↗</a>}
       </div>

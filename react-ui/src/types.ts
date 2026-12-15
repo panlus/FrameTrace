@@ -7,7 +7,7 @@ export type FolderIcon = 'folder' | 'bookmark' | 'star' | 'film' | 'book' | 'lig
 export interface DownloadTask {
   id: string; task_id?: string; url: string;
   status: 'queued' | 'running' | 'cancelling' | 'cancelled' | 'completed' | 'failed' | 'error' | 'missing';
-  message: string; files: string[]; bytes?: number; created_at: string | number;
+  message: string; error_code?: string; files: string[]; bytes?: number; created_at: string | number;
   completed_at?: string; persisted?: boolean; directory?: string; relinked?: boolean;
   phase?: 'downloading' | 'processing' | 'merging' | 'finalizing' | null;
   percent?: number | null; speed_bps?: number | null; eta_seconds?: number | null;
@@ -46,6 +46,8 @@ export interface TagCatalog { tags: { name: string; count: number }[] }
 export interface LibraryResponse { items: Bookmark[]; total: number; filtered: number }
 export interface FoldersResponse { items: Folder[]; total: number; unclassified: number }
 export interface Capabilities {
+  system?: string; cobalt?: boolean; douyin_api?: boolean;
+  douyin_state?: 'missing' | 'disabled' | 'failed' | 'started';
   cancel_download?: boolean; yt_dlp: boolean; metadata_resolution?: boolean; vimeo_public_metadata?: boolean;
   download: boolean; fts5: boolean; analysis: boolean; folders: boolean; tags: boolean;
   persistent_downloads: boolean; settings: boolean; report_demo: boolean; reports: boolean;

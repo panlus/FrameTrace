@@ -32,11 +32,11 @@ from tests.smoke_v09 import request, serving
 
 
 class CrossPlatformAndP2Tests(unittest.TestCase):
-    def test_version_unified_to_1_1_4(self):
-        self.assertEqual(frametrace.__version__, "1.1.4")
+    def test_version_matches_health(self):
+        self.assertEqual(frametrace.__version__, "1.1.5")
         with workspace_temp("v112-ver-") as tmp, serving(Path(tmp)) as srv:
             health = request(srv, "GET", "/api/health")
-            self.assertEqual(health["version"], "1.1.4")
+            self.assertEqual(health["version"], "1.1.5")
 
     def test_posix_directory_validation_and_local_dispatch(self):
         self.assertEqual(posix_directory("/Users/example/Movies/FrameTrace/"), "/Users/example/Movies/FrameTrace")

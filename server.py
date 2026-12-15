@@ -34,6 +34,7 @@ from frametrace.ai_providers import (
 from frametrace.analyze import AnalyzeError, AnalyzeManager
 from frametrace.cobalt import Cobalt, cobalt_installed, find_node
 from frametrace.douyin_api import DouyinAPI
+from frametrace.tools import douyin_unavailable
 from frametrace.download_files import checked_path
 from frametrace.downloads import DownloadManager
 from frametrace.export_report import (
@@ -139,6 +140,27 @@ class APIError(Exception):
         self.status, self.code, self.message = status, code, message
 
 
+def _open_douyin_config(data_dir: Path) -> None:
+    """Only a fixed plain text file, never a request-supplied path or contents."""
+    if sys.platform not in ("win32", "darwin"):
+        raise APIError(501, "open_unsupported", "请用文本编辑器打开 data/douyin_cookie.txt。")
+    try:
+        path = checked_path(data_dir / "douyin_cookie.txt")
+        try:
+            os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+        except FileExistsError:
+            if not path.is_file() or path.stat().st_nlink != 1:
+                raise ValueError
+        if sys.platform == "win32":
+            editor = Path(os.environ["SystemRoot"]) / "System32" / "notepad.exe"
+            os.startfile(str(editor), arguments=f'"{path}"')
+        else:
+            subprocess.run(["/usr/bin/open", "-a", "TextEdit", str(path)], check=True, timeout=10,
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        raise APIError(500, "open_failed", "无法打开配置。请检查 data/douyin_cookie.txt 是否为可读写的普通文本文件。") from None
+
+
 class FrameTraceServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = False
@@ -149,6 +171,9 @@ class FrameTraceServer(ThreadingHTTPServer):
         self.data_id = hashlib.sha256(str(self.data_dir).casefold().encode("utf-8")).hexdigest()[:16]
         self.stop_token: str | None = None
         self.on_shutdown_request = None
+        self.activate_token = ""
+        self.on_activate_request = None
+        self.window_id = ""
         self.static_dir, self.ui = select_static_directory(WORKSPACE, ui)
         self.settings = SettingsStore(data_dir, WORKSPACE)
         self.updates = UpdateStore(data_dir, WORKSPACE)
@@ -349,7 +374,35 @@ class Handler(BaseHTTPRequestHandler):
             has_reports = bool(self.server.store.list_reports())
             self._json({"ok": True, "app": "FrameTrace", "version": __version__, "data_id": self.server.data_id,
                         "metadata_setup": None if available else "Vimeo 公开视频信息可尝试公开元数据回退，无需 yt-dlp；其他元数据解析在 Windows 可运行项目根目录 setup-yt-dlp.cmd（macOS 可运行 brew install yt-dlp），然后重启 FrameTrace，无需 ffmpeg。公开元数据不代表可以下载。",
-                        "capabilities": {"yt_dlp": available, "metadata_resolution": available, "vimeo_public_metadata": True, "cobalt": cobalt_ready, "douyin_api": douyin_ready, "download": available or cobalt_ready or douyin_ready, "cancel_download": True, "fts5": self.server.store.fts5, "fts5_trigram": self.server.store.fts5_trigram, "global_search": True, "export_markdown": exp_caps["export_markdown"], "export_pdf": exp_caps["export_pdf"], "ffmpeg": prep_caps["ffmpeg"], "scene_detect": prep_caps["scene_detect"], "pyscenedetect": prep_caps["pyscenedetect"], "transnetv2": prep_caps["transnetv2"], "preprocess": prep_caps["preprocess"], "faster_whisper": tr_caps["faster_whisper"], "vocal_separation": tr_caps["vocal_separation"], "transcribe": tr_caps["transcribe"], "ai_providers": True, "ai_providers_configured": ai_configured, "multi_model_reports": True, "analysis": bool(prep_caps["preprocess"] and ai_configured), "folders": True, "tags": True, "persistent_downloads": True, "settings": True, "report_demo": True, "reports": has_reports}})
+                        "capabilities": {"yt_dlp": available, "metadata_resolution": available, "vimeo_public_metadata": True, "cobalt": cobalt_ready, "douyin_api": douyin_ready,
+                                         "douyin_state": "started" if douyin_ready else self.server.resolver.douyin_state,
+                                         "system": sys.platform, "download": available or cobalt_ready or douyin_ready, "cancel_download": True, "fts5": self.server.store.fts5, "fts5_trigram": self.server.store.fts5_trigram, "global_search": True, "export_markdown": exp_caps["export_markdown"], "export_pdf": exp_caps["export_pdf"], "ffmpeg": prep_caps["ffmpeg"], "scene_detect": prep_caps["scene_detect"], "pyscenedetect": prep_caps["pyscenedetect"], "transnetv2": prep_caps["transnetv2"], "preprocess": prep_caps["preprocess"], "faster_whisper": tr_caps["faster_whisper"], "vocal_separation": tr_caps["vocal_separation"], "transcribe": tr_caps["transcribe"], "ai_providers": True, "ai_providers_configured": ai_configured, "multi_model_reports": True, "analysis": bool(prep_caps["preprocess"] and ai_configured), "folders": True, "tags": True, "persistent_downloads": True, "settings": True, "report_demo": True, "reports": has_reports}})
+        elif method == "POST" and path in ("/api/douyin/open-config", "/api/douyin/check"):
+            if query or self._body():
+                raise APIError(400, "invalid_body", "此操作不接受路径、配置内容或其他参数。")
+            client = self.server.resolver.douyin_api
+            if client is None:
+                error = douyin_unavailable(self.server.resolver.douyin_state)
+                raise APIError(503, error.code, str(error))
+            if path.endswith("/open-config"):
+                _open_douyin_config(self.server.data_dir)
+                self._json({"ok": True})
+            else:
+                try:
+                    status = client.health()
+                except ToolError as exc:
+                    raise APIError(503, exc.code, str(exc)) from None
+                self._json({"has_field": status.get("has_uifid") is True,
+                            "unreadable": status.get("cookie_unreadable") is True})
+        elif method == "POST" and path == "/api/system/activate":
+            provided = self.headers.get("X-FrameTrace-Activate", "")
+            if (not self.server.activate_token or not provided.isascii()
+                    or not hmac.compare_digest(provided, self.server.activate_token)
+                    or not callable(self.server.on_activate_request)):
+                raise APIError(403, "forbidden", "无法验证本机启动器。")
+            if query or self._body():
+                raise APIError(400, "invalid_input", "唤起请求不接受额外参数。")
+            self._json({"ok": True, "mode": self.server.on_activate_request()})
         elif method == "POST" and path == "/api/system/shutdown":
             if query or self._body():
                 raise APIError(400, "invalid_input", "关闭请求不接受额外参数。")
@@ -478,7 +531,9 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 metadata = self.server.resolver.resolve(saved["url"])
             except ToolError as exc:
-                status = {"tool_missing": 503, "timed_out": 504, "unsupported_url": 422}.get(exc.code, 502)
+                status = {"tool_missing": 503, "timed_out": 504, "unsupported_url": 422,
+                          "cookie_missing": 503, "cookie_invalid": 503, "cookie_unreadable": 503, "douyin_missing": 503,
+                          "douyin_start_failed": 503, "douyin_disabled": 503}.get(exc.code, 502)
                 raise APIError(status, exc.code, str(exc)) from exc
             item = self.server.store.enrich(item_id, metadata)
             if item is None:
@@ -558,7 +613,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 task = self.server.downloads.start(data.get("url", ""), browser_cookies=data.get("browser_cookies"))
             except ToolError as exc:
-                raise APIError(503, "download_unavailable", str(exc)) from exc
+                raise APIError(503, exc.code if exc.code.startswith("douyin_") else "download_unavailable", str(exc)) from exc
             self._json({"task": task}, 202)
         elif method == "POST" and (match := re.fullmatch(r"/api/downloads/([a-f0-9]{32})/cancel", path)):
             if self._body() or query:
@@ -949,6 +1004,11 @@ class Handler(BaseHTTPRequestHandler):
         if not target.is_file():
             raise APIError(404, "not_found", "页面资源不存在。")
         body = target.read_bytes()
+        # Only the supervisor's app URL gets a per-run window marker. The
+        # normal browser entry, other libraries and verified files stay unchanged.
+        window_id = self.server.window_id
+        if path == "/index.html" and window_id and urlsplit(self.path).query == "desktop=" + window_id:
+            body = body.replace(b"</title>", f" [FT-{window_id}]</title>".encode("ascii"), 1)
         mime = {".js": "text/javascript", ".css": "text/css", ".html": "text/html", ".svg": "image/svg+xml"}.get(target.suffix.lower()) or mimetypes.guess_type(target.name)[0] or "application/octet-stream"
         if mime.startswith("text/"):
             mime += "; charset=utf-8"
@@ -998,14 +1058,16 @@ def main() -> int:
                 print(f"提示：可选 Cobalt 组件未能启动（{exc}），已自动跳过。", file=sys.stderr)
     if args.douyin_api:
         if not (WORKSPACE / "tools/douyin-api/.venv").is_dir() or not (WORKSPACE / "tools/douyin-api/src").is_dir():
+            server.resolver.douyin_state = server.downloads.douyin_state = "missing"
             print("提示：未安装可选抖音解析侧车组件（已跳过；其余 10 个平台正常可用）。", flush=True)
         else:
             try:
-                douyin_client = DouyinAPI.start(WORKSPACE)
+                douyin_client = DouyinAPI.start(WORKSPACE, cookie_file=server.data_dir / "douyin_cookie.txt")
                 server.resolver.douyin_api = douyin_client
                 server.downloads.douyin_api = douyin_client
                 print(f"Douyin API (dtk 5.1.13): {douyin_client.origin}", flush=True)
             except (OSError, ToolError) as exc:
+                server.resolver.douyin_state = server.downloads.douyin_state = "failed"
                 print(f"提示：可选抖音解析组件未能启动（{exc}），已自动跳过。", file=sys.stderr)
     url = f"http://127.0.0.1:{server.server_port}"
     print(f"Frontend: {server.ui}", flush=True)

@@ -232,7 +232,7 @@ class _DataDirLock:
             pass
 
 
-def _write_instance_marker(data_dir: Path, port: int, *, stop_token: str = "") -> Path | None:
+def _write_instance_marker(data_dir: Path, port: int, *, stop_token: str = "", activate_token: str = "") -> Path | None:
     try:
         data_dir.mkdir(parents=True, exist_ok=True)
         marker = data_dir / INSTANCE_FILENAME
@@ -241,6 +241,7 @@ def _write_instance_marker(data_dir: Path, port: int, *, stop_token: str = "") -
             "pid": os.getpid(),
             "data_id": compute_data_id(data_dir),
             "stop_token": stop_token,
+            "activate_token": activate_token,
             "version": __version__,
             "started_at": datetime.now().isoformat(timespec="seconds"),
         }
@@ -401,6 +402,62 @@ def stop_running_instance(data_dir: Path, *, app_root: Path = WORKSPACE, timeout
     return "stale_marker"
 
 
+def _win32_app_window(marker: str, *, activate: bool) -> bool:
+    """Find this launch's Chromium window even if the browser reused an existing process."""
+    import ctypes
+    from ctypes import wintypes
+
+    user = ctypes.WinDLL("user32", use_last_error=True)
+    callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    user.EnumWindows.argtypes = [callback_type, wintypes.LPARAM]
+    user.GetClassNameW.argtypes = user.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user.ShowWindowAsync.argtypes = [wintypes.HWND, ctypes.c_int]
+    for fn in (user.IsIconic, user.IsWindowVisible, user.SetForegroundWindow):
+        fn.argtypes = [wintypes.HWND]
+    text = ctypes.create_unicode_buffer(512)
+    found = False
+
+    @callback_type
+    def visit(hwnd, _):
+        nonlocal found
+        if not user.IsWindowVisible(hwnd):
+            return True
+        if not user.GetClassNameW(hwnd, text, len(text)) or text.value != "Chrome_WidgetWin_1":
+            return True
+        if not user.GetWindowTextW(hwnd, text, len(text)) or marker not in text.value:
+            return True
+        found = True
+        if activate:
+            if user.IsIconic(hwnd):
+                user.ShowWindowAsync(hwnd, 9)  # SW_RESTORE
+            # Windows may deny focus. A matching window still counts as open.
+            user.SetForegroundWindow(hwnd)
+        return False
+
+    user.EnumWindows(visit, 0)
+    return found
+
+
+def _activate_existing(port: int, data_dir: Path) -> None:
+    url = f"http://127.0.0.1:{port}/"
+    record = read_instance_marker(data_dir) if os.name == "nt" else None
+    if not record or record.get("port") != port or not record.get("activate_token"):
+        open_app_window(url)  # Older launchers, server.py and other platforms.
+        return
+    if record.get("data_id") != compute_data_id(data_dir):
+        return
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+    try:
+        conn.request("POST", "/api/system/activate", body=b"{}", headers={
+            "Content-Type": "application/json", "X-FrameTrace-Activate": record["activate_token"]})
+        conn.getresponse().read(1024)
+    except (OSError, http.client.HTTPException):
+        # The owner may already be opening the window. Never race it with a second launch.
+        pass
+    finally:
+        conn.close()
+
+
 def open_app_window(url: str, *, browser_finder=None) -> str:
     """Open FrameTrace in a chromeless Chromium/Edge `--app` window, or fall back to default browser."""
     browser = (browser_finder or find_chromium_browser)()
@@ -537,6 +594,12 @@ class DesktopSupervisor:
         self.stop_token = secrets.token_hex(32)
         self.server.stop_token = self.stop_token
         self.server.on_shutdown_request = self.shutdown
+        self._window_lock = threading.Lock()
+        self._opening_until = 0.0
+        if os.name == "nt":
+            self.server.activate_token = secrets.token_hex(32)
+            self.server.on_activate_request = self.open_window
+            self.server.window_id = secrets.token_hex(6)
         self.marker: Path | None = None
         self.tray_icon = None
         self._stop_lock = threading.Lock()
@@ -546,6 +609,36 @@ class DesktopSupervisor:
             name="frametrace-http-server",
             daemon=True,
         )
+
+    def open_window(self) -> str:
+        if os.name != "nt":
+            return open_app_window(self.url)
+        with self._window_lock:
+            if self._stopped.is_set():
+                return "stopped"
+            marker = f"[FT-{self.server.window_id}]"
+            if _win32_app_window(marker, activate=True):
+                self._opening_until = 0
+                return "existing"
+            if time.monotonic() < self._opening_until:
+                return "opening"
+            mode = open_app_window(self.url + "?desktop=" + self.server.window_id)
+            # Popen may return long before Chromium creates an HWND, or exit
+            # immediately after forwarding the URL to a different process.
+            self._opening_until = time.monotonic() + (20 if mode == "app_window" else 2)
+            if mode == "app_window":
+                threading.Thread(target=self._watch_open, args=(marker, self._opening_until),
+                                 daemon=True, name="frametrace-window").start()
+            return mode
+
+    def _watch_open(self, marker: str, deadline: float) -> None:
+        while time.monotonic() < deadline and not self._stopped.wait(0.1):
+            with self._window_lock:
+                if deadline != self._opening_until:
+                    return
+                if _win32_app_window(marker, activate=False):
+                    self._opening_until = 0
+                    return
 
     def _serve(self) -> None:
         try:
@@ -570,18 +663,21 @@ class DesktopSupervisor:
 
         if enable_douyin:
             if not (workspace / "tools/douyin-api/.venv").is_dir() or not (workspace / "tools/douyin-api/src").is_dir():
+                self.server.resolver.douyin_state = self.server.downloads.douyin_state = "missing"
                 _log(self.sink, "可选抖音解析侧车未安装，已跳过（其余 10 个平台正常可用）。")
             else:
                 try:
-                    douyin_client = DouyinAPI.start(workspace)
+                    douyin_client = DouyinAPI.start(workspace, cookie_file=self.data_dir / "douyin_cookie.txt")
                     self.server.resolver.douyin_api = douyin_client
                     self.server.downloads.douyin_api = douyin_client
                     _log(self.sink, f"Douyin API 已就绪: {douyin_client.origin}")
                 except (OSError, ToolError) as exc:
+                    self.server.resolver.douyin_state = self.server.downloads.douyin_state = "failed"
                     _log(self.sink, f"可选抖音解析侧车未就绪（{exc}），已自动跳过。")
 
     def start_http(self) -> None:
-        self.marker = _write_instance_marker(self.data_dir, self.port, stop_token=self.stop_token)
+        self.marker = _write_instance_marker(self.data_dir, self.port, stop_token=self.stop_token,
+                                             activate_token=self.server.activate_token)
         self._server_thread.start()
         _log(self.sink, f"FrameTrace v{__version__} 已启动: {self.url} (UI={self.server.ui})")
 
@@ -641,7 +737,7 @@ class DesktopSupervisor:
             menu = pystray_mod.Menu(
                 pystray_mod.MenuItem(
                     "打开主界面",
-                    lambda _icon, _item: open_app_window(self.url),
+                    lambda _icon, _item: self.open_window(),
                     default=True,
                 ),
                 pystray_mod.MenuItem(
@@ -666,14 +762,14 @@ class DesktopSupervisor:
                 ready_icon.visible = True
                 if open_on_start:
                     time.sleep(0.15)
-                    mode = open_app_window(self.url)
+                    mode = self.open_window()
                     _log(self.sink, f"已唤起主界面窗口 ({mode})。")
 
             icon.run(setup=_on_ready)
             return
 
         if open_on_start:
-            mode = open_app_window(self.url)
+            mode = self.open_window()
             _log(self.sink, f"已唤起主界面窗口 ({mode})。")
         while not self._stopped.is_set():
             self._stopped.wait(0.5)
@@ -746,7 +842,7 @@ def main(argv: list[str] | None = None) -> int:
         url = f"http://127.0.0.1:{existing_port}/"
         _log(sink, f"检测到已有运行中的 FrameTrace 实例 ({url})，直接唤起界面。")
         if not args.no_open:
-            open_app_window(url)
+            _activate_existing(existing_port, data_dir)
         return 0
 
     # Acquire per-data_dir OS lock so rapid double-clicks wait for the first instance instead of spawning two servers
@@ -760,7 +856,7 @@ def main(argv: list[str] | None = None) -> int:
                     url = f"http://127.0.0.1:{existing_port}/"
                     _log(sink, f"等待首个实例启动完成 ({url})，直接唤起界面。")
                     if not args.no_open:
-                        open_app_window(url)
+                        _activate_existing(existing_port, data_dir)
                     return 0
                 if data_lock.try_acquire():
                     break

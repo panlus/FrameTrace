@@ -350,6 +350,7 @@ class DouyinBridgeAndAPIIntegrationTests(unittest.TestCase):
             resolver = Resolver(None, douyin_api=err_bridge.client)
             with self.assertRaises(ToolError) as caught:
                 resolver.resolve(DOUYIN_CANONICAL)
+            self.assertEqual(caught.exception.code, "cookie_missing")
             self.assertIn("data/douyin_cookie.txt", str(caught.exception))
         finally:
             err_bridge.close()

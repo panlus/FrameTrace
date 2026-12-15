@@ -395,6 +395,9 @@ export function CleanReports({
   const [deleting, setDeleting] = useState(false);
   const [adoptingTag, setAdoptingTag] = useState<string | null>(null);
   const [serverMatchedIds, setServerMatchedIds] = useState<ReadonlySet<number> | null>(null);
+  const reader = useRef<HTMLElement>(null);
+  const [printFallback, setPrintFallback] = useState<number | null>(null);
+  const [printing, setPrinting] = useState(false);
   const [exportingFormat, setExportingFormat] = useState<ReportExportFormat | null>(null);
   const [highlightedChapterId, setHighlightedChapterId] = useState<string | null>(null);
   const [transcriptOpen, setTranscriptOpen] = useState(false);
@@ -580,8 +583,31 @@ export function CleanReports({
     }
   }, [focusTarget, realReport, transcript, onConsumeFocus]);
 
+  async function printReport() {
+    const page = reader.current;
+    if (!page || printing) return;
+    setPrinting(true);
+    let timer: number | undefined;
+    try {
+      const images = Array.from(page.querySelectorAll<HTMLImageElement>('.clean-paper img'));
+      for (const image of images) image.loading = 'eager';
+      await Promise.race([
+        Promise.allSettled([...images.map(image => image.decode()), document.fonts.ready]),
+        new Promise<void>(resolve => { timer = window.setTimeout(resolve, 12000); }),
+      ]);
+      if (reader.current !== page) return;
+      if (images.some(image => !image.complete || !image.naturalWidth)
+          && !window.confirm('部分报告图片尚未加载。仍要继续打印吗？')) return;
+      window.print();
+    } finally {
+      window.clearTimeout(timer);
+      setPrinting(false);
+    }
+  }
+
   async function handleExportReport(format: ReportExportFormat) {
     if (!realReport || exportingFormat) return;
+    if (format === 'pdf') setPrintFallback(null);
     setExportingFormat(format);
     try {
       const result = await exportReportFile({ id: realReport.id, title: realReport.title }, format, true);
@@ -589,6 +615,7 @@ export function CleanReports({
         notify?.(`已导出：${result.filename}`, 'success');
       }
     } catch (reason) {
+      if (format === 'pdf') setPrintFallback(realReport.id);
       notify?.(errorMessage(reason), 'error');
     } finally {
       setExportingFormat(null);
@@ -656,11 +683,13 @@ export function CleanReports({
     const webSearchUsed = Boolean(facts?.web_search_engine || validWebSources.length > 0);
     const switchingVersion = realLoading && realReport.id !== realId;
 
-    return <article className="clean-page" aria-label="报告阅读器">
+    return <article ref={reader} key={realReport.id} className="clean-page" aria-label="报告阅读器">
       <div className="clean-reader-grid">
         <div className="clean-reader-tools">
           <BeamHover radius={8}><Button className="clean-control rounded-lg px-3.5" type="button" variant="outline" onClick={() => onSelect(null)}><ArrowLeft size={15} />返回报告列表</Button></BeamHover>
           <div className="clean-reader-tools-right">
+            {(printFallback === realReport.id || !exportPdfSupported) && <Button type="button" variant="outline" disabled={printing}
+              onClick={() => void printReport()}><Printer size={14} />{printing ? '正在准备图片…' : '浏览器打印'}</Button>}
             {linkedBookmark && onAnalyze && <HaloButton type="button" onClick={() => onAnalyze(linkedBookmark)}><span className="flex items-center gap-1.5"><Sparkles aria-hidden="true" size={15} />换模型再解读</span></HaloButton>}
             <BeamHover radius={8}><DropdownMenu.Root modal={false}>
               <DropdownMenu.Trigger asChild>
@@ -689,7 +718,7 @@ export function CleanReports({
                       </Button>
                     </DropdownMenu.Item>
                     <Separator className="my-1" />
-                    <DropdownMenu.Item asChild onSelect={() => window.print()}>
+                    <DropdownMenu.Item asChild disabled={printing} onSelect={() => void printReport()}>
                       <Button type="button" variant="ghost" size="sm" className="clean-menu-item w-full justify-start rounded-md">
                         <Printer size={14} />浏览器打印
                       </Button>
