@@ -1,0 +1,12 @@
+/* Separate, non-persistent metadata composition preview. */
+.parsed-preview { margin-top:32px; padding-top:25px; border-top:1px dashed #3a465c; }
+.parsed-preview .section-heading { margin-bottom:10px; }
+.parsed-preview-description { color:var(--muted); font-size:12px; line-height:1.8; margin:0 0 18px; }
+.preview-label { padding:4px 8px; border:1px solid #655b80; border-radius:5px; color:#c9bce5; font-size:11px; white-space:nowrap; }
+.demo-preview-grid { grid-auto-rows:auto; }
+.demo-illustration { display:block; position:absolute; inset:0; width:100%; height:100%; }
+.parsed-preview .video-card { max-width:100%; }
+.parsed-preview .video-cover { isolation:isolate; }
+.parsed-preview .source-badge,.parsed-preview .duration { z-index:1; }
+.parsed-preview .card-title { cursor:default; }
+@media(max-width:600px) { .parsed-preview { margin-top:25px; } .parsed-preview .section-heading-main { flex-wrap:wrap; gap:8px; } }

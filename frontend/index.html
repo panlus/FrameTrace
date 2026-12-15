@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0b1020">
+  <title>FrameTrace 帧迹 · by Panlus Jing</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/organization.css">
+  <link rel="stylesheet" href="/settings.css">
+  <link rel="stylesheet" href="/glow.css">
+  <link rel="stylesheet" href="/reports.css">
+  <link rel="stylesheet" href="/beam-adapter.css">
+  <link rel="stylesheet" href="/demo-preview.css">
+  <script type="module" src="/js/app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">跳转到主要内容</a>
+  <div class="app-shell">
+    <aside class="sidebar" aria-label="主导航">
+      <a class="brand" href="/" aria-label="FrameTrace 帧迹首页">
+        <svg class="brand-mark" viewBox="0 0 40 40" fill="none" aria-hidden="true"><path d="M7 6h26v8H15v7h14v8H15v5H7V6Z" fill="currentColor"/><path d="M27 31h6v3h-6z" fill="currentColor"/></svg>
+        <span class="brand-type">FrameTrace<span>帧迹 <i>by Panlus Jing</i></span></span>
+      </a>
+      <div class="nav-label">工作空间</div>
+      <nav class="nav-links">
+        <button class="nav-item active" data-view="discover" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m15.5 8.5-2 5-5 2 2-5 5-2Z"/></svg><span>发现</span><span class="nav-arrow">↗</span></button>
+        <button class="nav-item" data-view="library"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h13v17l-6.5-4L5 21V4Z"/><path d="M9 8h5"/></svg><span>我的资料库</span><span class="count-badge" id="nav-count">—</span></button>
+        <button class="nav-item" data-view="reports"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h10l4 4v14H5V3Zm10 0v5h4M8 12h8M8 16h6"/></svg><span>分析报告</span><span class="count-badge" id="report-count" aria-label="正在读取报告展示数量">—</span></button>
+      </nav>
+      <div class="sidebar-rule"></div>
+      <div class="sidebar-note"><span class="note-kicker">保存视频，整理参考。</span><p>用收藏夹分类，<br>用标签和笔记补充细节。</p></div>
+      <div class="sidebar-bottom"><button class="nav-item settings-nav" data-view="settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16M9 3v6m6 0v6m-6 0v6"/></svg><span>设置</span></button><div class="local-indicator"><span class="status-dot" id="connection-dot"></span><span id="connection-text">正在连接本地资料库</span></div><div class="version-line"><span>FRAMETRACE</span><span>v0.6</span></div></div>
+    </aside>
+    <main id="main" class="main-content" tabindex="-1">
+      <header class="topbar"><div class="breadcrumb">工作空间 <span>/</span> <strong id="breadcrumb-current">发现</strong></div><div class="topbar-meta"><span class="tiny-square"></span> PERSONAL VIDEO LIBRARY <span class="edition">Panlus Jing / 001</span></div></header>
+      <div class="content-wrap">
+        <section id="reports-view" class="reports-host hidden" aria-label="分析报告"></section>
+        <section id="settings-view" class="hidden" aria-label="设置"></section>
+        <section class="intro" aria-labelledby="page-title"><div><p class="eyebrow" id="page-eyebrow"><span></span> FIND. SAVE. ORGANIZE.</p><h1 id="page-title">今天要找些什么？</h1><p class="page-description" id="page-description">搜索或粘贴视频链接，整理你的影像参考。</p></div></section>
+        <section class="search-section" aria-label="搜索视频">
+          <form id="search-form" class="search-box" role="search"><span class="search-border-beam" aria-hidden="true"><span class="beam-halo"><span class="beam-ring"></span></span><span class="beam-rim"><span class="beam-ring"></span></span></span><svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></svg><label class="sr-only" for="search-input">粘贴视频链接或输入关键词</label><input id="search-input" type="search" placeholder="搜索关键词，或粘贴视频链接…" autocomplete="off" maxlength="2048" spellcheck="false"><kbd class="search-kbd">↵</kbd><button id="search-submit" class="primary-button" type="submit"><span>搜索视频</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></button></form>
+          <div class="search-controls"><div id="platform-chips" class="platform-chips" role="group" aria-label="选择视频平台"></div><span class="search-hint" id="search-hint">支持链接收藏 · 按 Enter 搜索</span></div>
+        </section>
+        <div id="notice" class="notice hidden" role="status"></div>
+        <section id="folder-toolbar" class="folder-toolbar hidden" aria-label="收藏夹管理">
+          <div class="folder-toolbar-heading"><div><span class="eyebrow">COLLECTIONS</span><h2 id="current-folder-name">全部收藏</h2></div><div class="folder-actions"><button id="new-folder" class="folder-tool-button" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10H3V7Z"/><path d="M12 10v6m-3-3h6"/></svg>新建收藏夹</button><button id="rename-folder" class="folder-tool-button hidden" type="button">编辑收藏夹</button><button id="delete-folder" class="folder-tool-button text-danger hidden" type="button">删除收藏夹</button></div></div>
+          <div id="folder-list" class="folder-list" role="group" aria-label="按收藏夹筛选"></div>
+        </section>
+        <section id="tag-toolbar" class="tag-toolbar hidden" aria-label="独立标签筛选"><div id="active-tag-filter" class="active-tag-filter hidden" role="status"></div><details id="tag-vocabulary" class="tag-vocabulary hidden"><summary id="tag-vocabulary-summary">历史标签</summary><div id="tag-quick-list" class="tag-quick-list" role="group" aria-label="按历史标签筛选"></div></details></section>
+        <section class="results-section" aria-labelledby="results-title"><div class="section-heading"><div class="section-heading-main"><h2 id="results-title">搜索与链接预览</h2><span id="result-count" class="result-count"></span></div><span id="results-caption" class="section-caption">收藏、下载，按需选择</span></div><div id="results" aria-live="polite" aria-busy="false"></div></section>
+        <section id="parsed-preview" class="parsed-preview" aria-labelledby="parsed-preview-title"><div class="section-heading"><div class="section-heading-main"><h2 id="parsed-preview-title">已解析卡片 · 排版预览</h2><span class="preview-label">虚构演示 · 仅 UI</span></div></div><p class="parsed-preview-description">展示未来解析信息的排版。内容与封面均为虚构，不属于资料库，不计入搜索、收藏数量或标签词库；来源域名仅作占位。</p><div id="parsed-preview-content"></div></section>
+        <section id="workflow" class="workflow" aria-label="收藏方式说明"><div class="workflow-heading"><span>按需要，选择下一步</span><span>SAVE · DOWNLOAD · ANALYZE</span></div><div class="workflow-items">
+          <article><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12v18l-6-4-6 4V3Z"/><path d="M9 7h6"/></svg><div><h3>仅收藏</h3><p>保存链接，加入收藏夹。<br>随时补充标签与笔记。</p></div></article>
+          <article><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 17v4h16v-4"/></svg><div><h3>仅下载</h3><p>下载到本地，不自动收藏。<br>需要可用的下载工具。</p></div></article>
+          <article><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 4 2.2 6.1L18 12l-5.8 2.1L10 20l-2.1-5.9L2 12l5.9-1.9L10 4ZM19 2v5m-2.5-2.5h5M20 17v4m-2-2h4"/></svg><div><h3>深度分析 <span class="future-label">尚未开放</span></h3><p>转写、关键帧与分析报告。<br>当前版本尚未接入。</p></div></article>
+        </div></section>
+        <footer class="main-footer"><span>链接、标签与笔记，保存在本机。</span><span>YOUR PERSONAL VIDEO LIBRARY <i>↗</i></span></footer>
+      </div>
+    </main>
+  </div>
+  <dialog id="detail-dialog" class="detail-dialog" aria-labelledby="detail-title"><div class="drawer-content"><div class="drawer-top"><span>VIDEO REFERENCE</span><button id="detail-close" class="icon-button" aria-label="关闭详情"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg></button></div><div id="detail-cover" class="detail-cover"></div><div class="detail-source" id="detail-source"></div><h2 id="detail-title">视频详情</h2><a id="detail-link" class="detail-link" target="_blank" rel="noopener noreferrer">在原平台打开 <span>↗</span></a><div id="detail-verification" class="verification-note"></div><form id="detail-form"><label for="detail-name">标题</label><input id="detail-name" maxlength="500" required><label for="detail-tags">标签 <span>用逗号分隔</span></label><input id="detail-tags" maxlength="1530" placeholder="输入任意标签，用逗号分隔" aria-describedby="detail-tags-help"><p id="detail-tags-help" class="tag-help">点击历史标签可添加或移除；标签可跨收藏夹复用。</p><div id="detail-tag-suggestions" class="tag-suggestions" role="group" aria-label="历史标签建议"></div><section class="detail-folder-section" aria-labelledby="detail-folder-heading"><h3 id="detail-folder-heading">所属收藏夹</h3><label for="edit-folder">选择收藏夹</label><div class="detail-folder-controls"><select id="edit-folder"><option value="">未分类</option></select><button id="save-detail-folder" class="secondary-button" type="button">保存收藏夹</button></div><p id="detail-folder-status" role="status">只修改归属，不会覆盖正在编辑的笔记与标签。</p></section><label for="detail-notes">研究笔记 <span id="notes-count">0 字</span></label><textarea id="detail-notes" maxlength="20000" rows="8" placeholder="记录吸引你的画面、节奏或观点…&#10;&#10;可以留下时间点，例如 01:24 的转场。"></textarea><p class="drawer-footnote">笔记与标签保存在当前工作区的本地资料库中。</p><div class="drawer-actions"><button id="delete-bookmark" type="button" class="text-danger">移除收藏</button><button id="save-detail" type="submit" class="primary-button">保存修改</button></div></form></div></dialog>
+  <dialog id="info-dialog" class="info-dialog" aria-labelledby="info-title"><div class="info-symbol" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m10 4 2.2 6.1L18 12l-5.8 2.1L10 20l-2.1-5.9L2 12l5.9-1.9L10 4ZM19 2v5m-2.5-2.5h5"/></svg></div><h2 id="info-title">深度分析尚未开放</h2><p>深度分析尚未实现。后续将整合视频下载、语音转写、关键帧提取与 AI 分析报告。</p><p class="muted">当前版本不会启动分析任务，也不会因此下载视频或新增收藏。你现在可以先收藏链接、整理笔记和标签。</p><button id="info-close" class="primary-button">知道了</button></dialog>
+  <section id="download-panel" class="download-panel hidden" aria-label="下载任务"><div class="download-heading"><h2>下载任务</h2><button id="download-collapse" class="icon-button" aria-label="收起下载任务">−</button></div><div id="download-tasks"></div></section>
+  <button id="download-reopen" class="download-reopen hidden" aria-label="查看下载任务">下载任务 <span id="download-count"></span></button>
+  <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+</body>
+</html>
+

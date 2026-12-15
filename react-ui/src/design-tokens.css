@@ -1,0 +1,73 @@
+/* App tokens: one source for Radix, Tailwind, legacy layout and Cult adapters.
+   No web fonts: installed Segoe UI/Arial for Latin; local CJK fallback per glyph. */
+:root {
+  --font-ui: 'Inter', 'Segoe UI', Arial, 'Noto Sans SC', 'Microsoft YaHei', sans-serif;
+  --font: var(--font-ui);
+  --font-latin: var(--font-ui);
+  --bg: #08090D;
+  --sidebar: #0D1015;
+  --surface: #12151B;
+  --surface-raised: #191D25;
+  --line: #ffffff14;
+  --line-soft: #ffffff0D;
+  --line-hover: #ffffff30;
+  --text: #EAEDF3;
+  --text-muted: #A8B0BD;
+  --faint: #929BAA;
+  --brand-accent: var(--brand-blue);
+  --brand-accent-bright: color-mix(in srgb, var(--brand-blue) 75%, white);
+  --violet: #B6ABCF;
+  --danger: #EE9A9F;
+  --success: #92CBA9;
+  --ft-saved: var(--text-muted);
+  --ft-downloaded: var(--success);
+  --ft-busy: var(--brand-accent-bright);
+  --ft-inset: none;
+  --ft-control-height: 40px;
+  --ft-state-radius: 12px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --text-body: 14px;
+  --text-description: 13px;
+  --text-card: 16px;
+  --text-section: 21px;
+  --text-page: 29px;
+  --leading-body: 1.5;
+  --leading-description: 1.45;
+  --default-font-family: var(--font-ui);
+  --heading-font-family: var(--font-ui);
+  --code-font-family: Consolas, monospace;
+  --strong-font-family: var(--font-ui);
+  --em-font-family: var(--font-ui);
+  font-family: var(--font-ui);
+  font-size: 16px;
+  line-height: var(--leading-body);
+  font-weight: 400;
+  color-scheme: dark;
+}
+body, .ft-theme.radix-themes {
+  font-family: var(--font-ui);
+  --default-font-family: var(--font-ui);
+  --heading-font-family: var(--font-ui);
+  font-size: var(--text-body);
+  line-height: var(--leading-body);
+  background: var(--bg);
+  color: var(--text);
+}
+:where(button, input, textarea, select) { font-family: var(--font-ui); }
+:where(h1, h2, h3) { font-weight: 600; line-height: 1.3; letter-spacing: -.015em; overflow-wrap: anywhere; }
+h1 { font-size: var(--text-page); }
+h2 { font-size: var(--text-section); }
+h3 { font-size: var(--text-card); }
+p { line-height: var(--leading-body); }
+::placeholder { color: var(--text-muted); opacity: 1; }
+:where(a, summary, button, input, textarea, select, [tabindex]):focus-visible { outline: 2px solid var(--brand-accent); outline-offset: 3px; }
+:where(button, input, textarea, select):disabled { cursor: default; opacity: .5; }
+* { scrollbar-width: thin; scrollbar-color: #3A414D var(--bg); }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}

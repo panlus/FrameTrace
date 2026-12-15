@@ -1,0 +1,470 @@
+import { ArrowRight, ChevronRight, FileText, Film, Link2, NotebookText, Scissors, Search, Sparkles } from 'lucide-react';
+import { motion } from 'motion/react';
+import { sortBookmarks } from '../librarySort';
+import { cardThumbnail } from '../thumbnails';
+import { taskForUrl } from '../taskPresentation';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { api, errorMessage, isAbort, safeExternalUrl } from '../api';
+import { mergeDiscoveredBookmark } from '../metadata';
+import { Badge } from '../components/ui/badge';
+import { Button } from '../components/ui/button';
+import { BrandMark } from '../components/BrandMark';
+import type { Bookmark, DiscoverResponse, DownloadTask, Folder, Notify, ReportSummary, VideoItem, View } from '../types';
+import { CleanCard, type CardActions } from './CleanCard';
+import { BeamHover, HaloButton, MediaCard, SearchField, providers } from './CleanControls';
+import { formatLocalShortTime } from './formatTime';
+import { SupportedPlatformStrip } from './PlatformIcons';
+import { cleanModelName } from './reportGrouping';
+
+function templateBadgeLabel(value?: string | null): string {
+  switch (value) {
+    case 'visual': return '视觉影像';
+    case 'tutorial': return '技术管线';
+    case 'interview': return '访谈观点';
+    case 'research':
+    case 'auto':
+    default: return '深度研究';
+  }
+}
+
+function looksLikeUrl(value: string): boolean {
+  return /^(?:https?:\/\/|www\.|[a-z0-9-]+\.(?:com|cn|tv|be|net|org|io|gg)\/)/i.test(value.trim());
+}
+
+function CompactThumb({
+  sources,
+  kind = 'video',
+  className = 'h-12 w-16',
+}: {
+  sources: (string | null | undefined)[];
+  kind?: 'video' | 'report';
+  className?: string;
+}) {
+  const candidates = sources.filter((src): src is string => Boolean(src));
+  const signature = candidates.join('|');
+  const [index, setIndex] = useState(0);
+  useEffect(() => { setIndex(0); }, [signature]);
+  const activeSrc = candidates[index];
+  if (!activeSrc) {
+    return <span aria-hidden="true" className={`clean-recent-thumb-empty ${className} shrink-0 rounded`}>
+      {kind === 'report' ? <NotebookText size={15} /> : <Film size={16} />}
+    </span>;
+  }
+  return <img
+    key={activeSrc}
+    className={`clean-card-cover-img ${className} shrink-0 rounded object-cover`}
+    src={activeSrc}
+    alt=""
+    loading="lazy"
+    referrerPolicy="no-referrer"
+    onError={() => setIndex(current => current + 1)}
+  />;
+}
+
+const WORKFLOW_STEPS = [
+  {
+    step: '01',
+    key: 'capture',
+    icon: Link2,
+    title: '粘贴链接入库',
+    body: '复制任意支持平台视频链接粘贴到上方，自动识别站点、补全元信息并收藏归档。',
+  },
+  {
+    step: '02',
+    key: 'library',
+    icon: Scissors,
+    title: '下载与本地切帧',
+    body: '在资料库下载原片，由本机 GPU 自动完成镜头切分、关键帧抽样与语音歌词转录。',
+  },
+  {
+    step: '03',
+    key: 'reports',
+    icon: Sparkles,
+    title: 'AI 深度图文拆解',
+    body: '调用已配置模型结合关键帧与联网背景检索，生成可多版本对比的结构化研究报告。',
+  },
+  {
+    step: '04',
+    key: 'search',
+    icon: FileText,
+    title: '全库检索与论文导出',
+    body: '按 Ctrl + K 穿透检索收藏、章节与转录时间码，导出离线 .zip 图文包或论文级 .pdf。',
+  },
+] as const;
+
+export function CleanDiscover({
+  active,
+  openBookmark,
+  onNavigate,
+  onOpenReport,
+  onOpenSearch,
+  reportsRevision,
+  bookmarks,
+  folders,
+  tasks,
+  actions,
+  replaceItem,
+  notify,
+}: {
+  keywordTool?: boolean;
+  active: boolean;
+  openBookmark: (item: Bookmark) => void;
+  onNavigate: (view: View) => void;
+  onOpenReport: (reportId: string) => void;
+  onOpenSearch: () => void;
+  reportsRevision: number;
+  bookmarks: Bookmark[];
+  folders: Folder[];
+  tasks: DownloadTask[];
+  actions: CardActions;
+  replaceItem: (item: Bookmark) => void;
+  notify: Notify;
+}) {
+  const [query, setQuery] = useState('');
+  const [result, setResult] = useState<DiscoverResponse | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState<string[]>([]);
+  const [recentReports, setRecentReports] = useState<ReportSummary[]>([]);
+  const pending = useRef(new Set<string>());
+  const request = useRef<AbortController | null>(null);
+  const form = useRef<HTMLFormElement>(null);
+
+  useEffect(() => () => request.current?.abort(), []);
+
+  useEffect(() => {
+    if (!active) return;
+    const controller = new AbortController();
+    void api.reports({}, controller.signal)
+      .then(res => {
+        if (!controller.signal.aborted) setRecentReports(res.reports);
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [active, reportsRevision, bookmarks.length]);
+
+  function resetSearch() {
+    request.current?.abort();
+    setBusy(false);
+    setResult(null);
+    setError('');
+  }
+
+  function returnToExplore() {
+    resetSearch();
+    setQuery('');
+    form.current?.querySelector('input')?.focus();
+  }
+
+  async function search(term = query) {
+    if (!term.trim()) {
+      form.current?.querySelector('input')?.focus({ preventScroll: true });
+      return;
+    }
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    setQuery(term);
+    setBusy(true);
+    setError('');
+    setResult(null);
+    try {
+      const response = await api.discover(term.trim(), 'youtube', controller.signal);
+      if (!controller.signal.aborted) setResult(response);
+    } catch (reason) {
+      if (!isAbort(reason) && !controller.signal.aborted) {
+        setResult(null);
+        setError(errorMessage(reason));
+      }
+    } finally {
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  }
+
+  async function save(item: VideoItem, resolveId?: number) {
+    if (pending.current.has(item.url)) return;
+    pending.current.add(item.url);
+    setSaving([...pending.current]);
+    try {
+      const response = resolveId ? await api.resolveBookmark(resolveId) : await api.saveBookmark(item);
+      setResult(old => old ? {
+        ...old,
+        items: old.items.map(current => current.url === item.url ? mergeDiscoveredBookmark(current, response.item) : current),
+      } : old);
+      replaceItem(response.item);
+      notify('收藏已同步；笔记、标签和收藏夹保留。', 'success');
+    } catch (reason) {
+      notify(errorMessage(reason), 'error');
+    } finally {
+      pending.current.delete(item.url);
+      setSaving([...pending.current]);
+    }
+  }
+
+  const external = safeExternalUrl(result?.external_url);
+  const exploring = active && !busy && !error && !result;
+  const sortedBookmarks = useMemo(() => sortBookmarks(bookmarks, 'newest'), [bookmarks]);
+  const recent = useMemo(() => (exploring ? sortedBookmarks.slice(0, 3) : []), [exploring, sortedBookmarks]);
+  const downloadedCount = useMemo(
+    () => bookmarks.filter(item => Boolean(item.downloaded || item.download?.status === 'completed')).length,
+    [bookmarks],
+  );
+  // Prefer downloaded-unanalyzed videos that aren't already duplicated in the "最近收藏" row.
+  const readyToAnalyze = useMemo(() => {
+    if (!exploring) return [];
+    const recentIds = new Set(recent.map(item => item.id));
+    const candidates = sortedBookmarks.filter(
+      item => Boolean(item.downloaded || item.download?.status === 'completed') && (item.report_count ?? 0) === 0,
+    );
+    const distinct = candidates.filter(item => !recentIds.has(item.id));
+    const overlap = candidates.filter(item => recentIds.has(item.id));
+    return [...distinct, ...overlap].slice(0, 3);
+  }, [exploring, sortedBookmarks, recent]);
+
+  // Deduplicate recent reports by bookmark_id so multi-version reports of the same video never duplicate side-by-side.
+  const topReports = useMemo(() => {
+    if (!exploring) return [];
+    const counts = new Map<number, number>();
+    for (const item of recentReports) {
+      counts.set(item.bookmark_id, (counts.get(item.bookmark_id) ?? 0) + 1);
+    }
+    const seen = new Set<number>();
+    const unique: { report: ReportSummary; versionCount: number }[] = [];
+    for (const item of recentReports) {
+      if (seen.has(item.bookmark_id)) continue;
+      seen.add(item.bookmark_id);
+      unique.push({ report: item, versionCount: counts.get(item.bookmark_id) ?? 1 });
+      if (unique.length >= 4) break;
+    }
+    return unique;
+  }, [exploring, recentReports]);
+
+  const bookmarkMap = useMemo(() => new Map(bookmarks.map(item => [item.id, item])), [bookmarks]);
+  const isUrlInput = looksLikeUrl(query);
+
+  function bookmarkThumbSources(item: Bookmark): (string | null | undefined)[] {
+    const isDownloaded = Boolean(item.downloaded || item.download?.status === 'completed');
+    return [
+      cardThumbnail(item),
+      item.thumbnail_url,
+      isDownloaded ? `/api/library/${item.id}/thumbnail/local` : undefined,
+    ];
+  }
+
+  function handleStepClick(stepKey: (typeof WORKFLOW_STEPS)[number]['key']) {
+    if (stepKey === 'capture') {
+      const input = form.current?.querySelector('input');
+      input?.focus();
+      input?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    } else if (stepKey === 'library') {
+      onNavigate('library');
+    } else if (stepKey === 'reports') {
+      onNavigate('reports');
+    } else {
+      onOpenSearch();
+    }
+  }
+
+  return <section className="clean-page clean-discover-page" aria-label="发现">
+    <header className="clean-heading clean-home-hero-head">
+      <div className="clean-home-brand-title">
+        <BrandMark />
+        <h1>
+          <span className="clean-brand-accent">发现</span>
+          <span>视频</span>
+        </h1>
+      </div>
+    </header>
+    <BeamHover inline={false} radius={12} mono alwaysActive restingStrength={0.62} engagedStrength={0.86} duration={5.8}>
+      <div className="clean-tool-panel clean-discover-panel">
+        <div className="clean-discover-workbench">
+          <div className="clean-discover-left">
+            <form ref={form} className="clean-discover-form" onSubmit={event => { event.preventDefault(); void search(); }}>
+              <SearchField
+                shellClassName="clean-capture-field min-w-0 flex-1"
+                monoBeam
+                alwaysActiveBeam
+                restingStrength={0.92}
+                engagedStrength={1}
+                beamDuration={3.8}
+                aria-label="发现视频"
+                placeholder="粘贴任意支持平台视频链接自动识别并收藏入库…"
+                value={query}
+                onChange={event => {
+                  setQuery(event.target.value);
+                  if (!event.target.value.trim()) resetSearch();
+                }}
+                onClear={returnToExplore}
+              />
+              <HaloButton type="submit" className="clean-capture-cta" isLoading={busy} loadingText="解析中…">
+                {isUrlInput ? '解析链接' : '解析入库'}
+              </HaloButton>
+              {busy && <BeamHover><Button className="clean-control rounded-lg" type="button" variant="outline" onClick={() => resetSearch()}>取消查询</Button></BeamHover>}
+            </form>
+            <div className="clean-capture-platforms">
+              <span className="clean-capture-platforms-label">自动识别</span>
+              <SupportedPlatformStrip />
+            </div>
+          </div>
+          <aside className="clean-discover-aside" aria-label="资料库概览">
+            <div className="clean-home-stats">
+              <button type="button" className="clean-home-stat" onClick={() => onNavigate('library')}>
+                <strong className="tabular-nums">{bookmarks.length}</strong>
+                <span>收藏视频</span>
+              </button>
+              <button type="button" className="clean-home-stat" onClick={() => onNavigate('library')}>
+                <strong className="tabular-nums">{downloadedCount}</strong>
+                <span>已下载</span>
+              </button>
+              <button type="button" className="clean-home-stat" onClick={() => onNavigate('reports')}>
+                <strong className="tabular-nums">{recentReports.length}</strong>
+                <span>研究报告</span>
+              </button>
+            </div>
+            <div className="clean-home-aside-foot">
+              <span className="text-xs text-muted-foreground">
+                全库支持 <strong className="font-medium text-primary">Ctrl + K</strong> 穿透正文与转录检索
+              </span>
+              <BeamHover radius={8}>
+                <Button type="button" variant="outline" size="xs" className="rounded-lg px-2.5" onClick={onOpenSearch}>
+                  <Search aria-hidden="true" size={13} className="text-primary" />全库检索
+                </Button>
+              </BeamHover>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </BeamHover>
+
+    {exploring && <>
+      {recent.length > 0 && <section aria-labelledby="recent-title" className="grid gap-3">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h2 id="recent-title" className="m-0 text-base font-semibold">最近收藏</h2>
+          <Button type="button" variant="ghost" size="xs" className="rounded-md text-muted-foreground" onClick={() => onNavigate('library')}>
+            进入资料库 <span className="text-primary tabular-nums">({bookmarks.length})</span><ArrowRight aria-hidden="true" size={13} className="text-primary" />
+          </Button>
+        </div>
+        <div className="grid min-w-0 gap-2.5 lg:grid-cols-3">
+          {recent.map(item => <BeamHover key={item.id} inline={false} radius={12}><Button type="button" variant="outline"
+            className="h-auto w-full min-w-0 justify-start gap-3 rounded-xl bg-card p-2 text-left dark:border-border dark:bg-card" onClick={() => openBookmark(item)}>
+            <CompactThumb sources={bookmarkThumbSources(item)} />
+            <span className="grid min-w-0 flex-1 gap-0.5">
+              <span className="truncate text-sm font-medium">{item.title}</span>
+              <span className="truncate text-xs font-normal text-muted-foreground">
+                {providers.find(p => p.value === item.source)?.label ?? item.source}{item.author && ` · ${item.author}`}
+              </span>
+            </span>
+            <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+          </Button></BeamHover>)}
+        </div>
+      </section>}
+
+      {topReports.length > 0 && <section aria-labelledby="home-reports-title" className="grid gap-3">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h2 id="home-reports-title" className="m-0 text-base font-semibold">最近研究报告</h2>
+          <Button type="button" variant="ghost" size="xs" className="rounded-md text-muted-foreground" onClick={() => onNavigate('reports')}>
+            查看全部报告 <span className="text-primary tabular-nums">({recentReports.length})</span><ArrowRight aria-hidden="true" size={13} className="text-primary" />
+          </Button>
+        </div>
+        <div className="grid min-w-0 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          {topReports.map(({ report: item, versionCount }, index) => {
+            const linked = bookmarkMap.get(item.bookmark_id);
+            const thumbSources = [
+              ...(linked ? bookmarkThumbSources(linked) : [`/api/library/${item.bookmark_id}/thumbnail`]),
+              item.cover_keyframe_url,
+            ];
+            return <motion.div
+              key={item.id}
+              className="min-w-0"
+              initial={{ opacity: 0, y: 5 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: .2, delay: index * .025 }}
+            >
+              <MediaCard aria-label={item.title}>
+                <button
+                  type="button"
+                  className="clean-home-report-compact"
+                  onClick={() => onOpenReport(`r-${item.id}`)}
+                >
+                  <div className="clean-home-report-compact-head">
+                    <CompactThumb sources={thumbSources} kind="report" className="h-10 w-16" />
+                    <div className="grid min-w-0 flex-1 gap-1">
+                      <div className="flex flex-wrap items-center gap-1">
+                        <Badge variant="secondary" className="px-1.5 py-0 text-xs">{templateBadgeLabel(item.template)}</Badge>
+                        {versionCount > 1 && <Badge variant="outline" className="clean-badge-ai px-1.5 py-0 text-xs tabular-nums">共 {versionCount} 版</Badge>}
+                      </div>
+                      <span className="truncate text-xs text-muted-foreground tabular-nums">
+                        {cleanModelName(item.model) || item.provider_name} · {formatLocalShortTime(item.created_at)}
+                      </span>
+                    </div>
+                  </div>
+                  <strong className="line-clamp-2 text-sm font-semibold leading-snug text-foreground">{item.title}</strong>
+                  {item.abstract && <p className="m-0 line-clamp-2 text-xs leading-5 text-muted-foreground">{item.abstract}</p>}
+                </button>
+              </MediaCard>
+            </motion.div>;
+          })}
+        </div>
+      </section>}
+
+      {readyToAnalyze.length > 0 && <section aria-labelledby="home-pending-title" className="grid gap-3">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h2 id="home-pending-title" className="m-0 text-base font-semibold">已下载 · 待深度分析</h2>
+          <span className="text-xs text-muted-foreground">本地片源已就绪，点击右侧按钮直接发起 AI 拆解</span>
+        </div>
+        <div className="grid min-w-0 gap-2.5 lg:grid-cols-3">
+          {readyToAnalyze.map(item => <div key={item.id} className="clean-home-queue-row">
+            <button type="button" className="clean-home-queue-main" onClick={() => openBookmark(item)}>
+              <CompactThumb sources={bookmarkThumbSources(item)} />
+              <span className="grid min-w-0 flex-1 gap-0.5 text-left">
+                <span className="truncate text-sm font-medium text-foreground">{item.title}</span>
+                <span className="truncate text-xs text-muted-foreground">
+                  {providers.find(p => p.value === item.source)?.label ?? item.source}{item.author && ` · ${item.author}`}
+                </span>
+              </span>
+            </button>
+            <BeamHover radius={8}>
+              <Button type="button" variant="secondary" size="xs" className="h-8 shrink-0 rounded-lg px-2.5" onClick={() => actions.analyze(item)}>
+                <Sparkles aria-hidden="true" size={13} className="text-primary" />分析
+              </Button>
+            </BeamHover>
+          </div>)}
+        </div>
+      </section>}
+
+      <section aria-labelledby="workflow-guide-title" className="grid gap-3">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h2 id="workflow-guide-title" className="m-0 text-base font-semibold">核心使用流程</h2>
+          <span className="text-xs text-muted-foreground">点击任意环节快速进入对应工作区</span>
+        </div>
+        <div className="grid min-w-0 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          {WORKFLOW_STEPS.map(({ step, key, icon: Icon, title, body }) => <BeamHover key={key} inline={false} radius={12}>
+            <button type="button" className="clean-workflow-card" onClick={() => handleStepClick(key)}>
+              <div className="clean-workflow-head">
+                <span className="clean-workflow-icon" aria-hidden="true"><Icon size={16} /></span>
+                <span className="clean-workflow-step">{step}</span>
+              </div>
+              <strong className="text-sm font-semibold text-foreground">{title}</strong>
+              <p className="m-0 text-xs leading-5 text-muted-foreground">{body}</p>
+            </button>
+          </BeamHover>)}
+        </div>
+      </section>
+    </>}
+
+    {(error || result) && <div className="flex flex-wrap items-center gap-3">
+      <p className="m-0 text-sm" role={error || result?.status === 'error' ? 'alert' : 'status'}>
+        {error || result?.message} {external && <a href={external} target="_blank" rel="noopener noreferrer">{result?.status === 'external' ? '打开原站搜索' : '在原平台查看'} ↗</a>}
+      </p>
+      {(error || result?.status === 'error') && <BeamHover><Button className="clean-control rounded-lg" type="button" variant="secondary" onClick={() => void search()}>重试</Button></BeamHover>}
+      <BeamHover><Button className="clean-control rounded-lg" type="button" variant="outline" onClick={returnToExplore}>返回首页</Button></BeamHover>
+    </div>}
+
+    <div aria-busy={busy} className="clean-media-grid grid min-w-0 gap-4">{result?.items.map(item => {
+      const saved = bookmarks.find(bookmark => bookmark.url === item.url);
+      const video = saved ? mergeDiscoveredBookmark(item, saved) : item;
+      const id = saved?.id ?? item.bookmark_id ?? item.id;
+      return <CleanCard key={item.url} item={video} folders={folders} task={taskForUrl(tasks, item.url)} actions={actions} busy={saving.includes(item.url)} onSave={() => void save(item)} onResolve={id ? () => void save(item, id) : undefined} />;
+    })}</div>
+  </section>;
+}

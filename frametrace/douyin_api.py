@@ -1,0 +1,295 @@
+"""FrameTrace client for the local Douyin API bridge (Evil0ctal/dtk 5.1.13)."""
+from __future__ import annotations
+
+import base64
+import http.client
+import json
+import os
+from pathlib import Path
+import secrets
+import socket
+import subprocess
+import time
+
+from .tools import ToolError
+
+BRIDGE_SERVICE = "frametrace-douyin-api"
+
+
+class DouyinBridgeError(ToolError):
+    """The local Douyin bridge failed to start or answer."""
+
+
+class DouyinAPI:
+    def __init__(self, process, port: int, token: str):
+        self.process = process
+        self.owner = None
+        self.port = port
+        self.token = token
+        self.origin = f"http://127.0.0.1:{port}"
+
+    def _conn(self, *, timeout: float = 25.0) -> http.client.HTTPConnection:
+        if self.process is not None and self.process.poll() is not None:
+            raise DouyinBridgeError("本机抖音解析服务已停止。", "tool_missing")
+        return http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
+
+    def _headers(self, *, json_body: bool = False) -> dict[str, str]:
+        headers = {
+            "X-FrameTrace-Token": self.token,
+            "Accept": "application/json",
+        }
+        if json_body:
+            headers["Content-Type"] = "application/json"
+        return headers
+
+    def _request_json(self, method: str, path: str, payload: dict | None = None, *, timeout: float = 25.0) -> dict:
+        conn = self._conn(timeout=timeout)
+        try:
+            body = None if payload is None else json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            conn.request(method, path, body=body, headers=self._headers(json_body=payload is not None))
+            response = conn.getresponse()
+            raw = response.read(256 * 1024 + 1)
+            if len(raw) > 256 * 1024:
+                raise ToolError("本机抖音解析服务返回数据过大。")
+            document = json.loads(raw.decode("utf-8"))
+            if not isinstance(document, dict):
+                raise ValueError("Invalid bridge response")
+            if response.status != 200 or document.get("ok") is False:
+                code = document.get("code")
+                if code not in ("unsupported_url", "timed_out", "tool_missing", "extraction_failed"):
+                    code = "extraction_failed"
+                message = document.get("message")
+                if not isinstance(message, str) or not message.strip():
+                    message = f"本机抖音解析服务返回 HTTP {response.status}。"
+                raise ToolError(message[:400], code)
+            return document
+        except ToolError:
+            raise
+        except (OSError, http.client.HTTPException, ValueError, UnicodeError):
+            raise DouyinBridgeError("本机抖音解析服务请求失败或超时。") from None
+        finally:
+            conn.close()
+
+    def health(self) -> dict:
+        return self._request_json("GET", "/health", timeout=5.0)
+
+    def expand(self, url: str) -> str:
+        doc = self._request_json("POST", "/expand", {"url": url}, timeout=15.0)
+        canonical = doc.get("canonical_url")
+        if not isinstance(canonical, str) or not canonical.startswith("https://www.douyin.com/video/"):
+            raise ToolError("抖音短链未能展开为有效的视频链接。")
+        return canonical
+
+    def resolve(self, url: str) -> dict:
+        return self._request_json("POST", "/resolve", {"url": url}, timeout=25.0)
+
+    def download(self, url: str, target: Path, tick, *, limit: int = 8 << 30, metadata: dict | None = None) -> Path:
+        path = target / "media.mp4"
+        conn = self._conn(timeout=30.0)
+        try:
+            tick(0, None)
+            body = json.dumps({"url": url}, ensure_ascii=False).encode("utf-8")
+            conn.request("POST", "/download", body=body, headers=self._headers(json_body=True))
+            response = conn.getresponse()
+            if response.status != 200:
+                raw = response.read(16 * 1024)
+                message = f"抖音视频下载失败（HTTP {response.status}）。"
+                try:
+                    doc = json.loads(raw.decode("utf-8"))
+                    if isinstance(doc, dict) and isinstance(doc.get("message"), str) and doc["message"].strip():
+                        message = doc["message"].strip()[:400]
+                except (ValueError, UnicodeError):
+                    pass
+                raise ToolError(message)
+            meta_b64 = response.getheader("X-Douyin-Meta")
+            if metadata is not None and isinstance(meta_b64, str) and len(meta_b64) <= 8192:
+                try:
+                    decoded = json.loads(base64.b64decode(meta_b64).decode("utf-8"))
+                    if isinstance(decoded, dict):
+                        metadata.update(decoded)
+                except (ValueError, UnicodeError):
+                    pass
+            raw_total = response.getheader("Content-Length")
+            total = int(raw_total) if raw_total and raw_total.isdigit() else None
+            if total is not None and not 0 < total <= limit:
+                raise ToolError("媒体大小超出范围。")
+            size = 0
+            with path.open("xb") as stream:
+                while chunk := response.read1(256 * 1024):
+                    size += len(chunk)
+                    if size > limit:
+                        raise ToolError("媒体大小超出范围。")
+                    tick(size, total)
+                    stream.write(chunk)
+            if not size or (total is not None and size != total):
+                raise ToolError("抖音视频传输不完整。")
+            return path
+        except ToolError:
+            raise
+        except (OSError, ValueError, http.client.HTTPException):
+            raise ToolError("抖音视频传输失败或超时。") from None
+        finally:
+            conn.close()
+
+    def close(self) -> None:
+        if self.owner:
+            self.owner.close()
+        if self.process is not None and self.process.poll() is None:
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait(timeout=4)
+
+    @staticmethod
+    def _parse_pyvenv_cfg(cfg: Path) -> dict[str, str]:
+        values: dict[str, str] = {}
+        try:
+            text = cfg.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return values
+        for line in text.splitlines():
+            if "=" in line:
+                k, v = line.split("=", 1)
+                values[k.strip().lower()] = v.strip()
+        return values
+
+    @classmethod
+    def _venv_stale_hint(cls, venv_dir: Path) -> str | None:
+        """Detect a .venv copied from another host or whose base Python was uninstalled."""
+        if not venv_dir.is_dir():
+            return None
+        cfg = venv_dir / "pyvenv.cfg"
+        values = cls._parse_pyvenv_cfg(cfg) if cfg.is_file() else {}
+        if os.name == "nt":
+            if values.get("executable") or values.get("home"):
+                candidates: list[Path] = []
+                if values.get("executable"):
+                    candidates.append(Path(values["executable"]))
+                if values.get("home"):
+                    candidates.append(Path(values["home"]) / "python.exe")
+                if not any(c.is_file() and c.name.lower() == "python.exe" for c in candidates):
+                    return f"检测到 {venv_dir.name} 来自其他设备或原 Python 已失效（pyvenv.cfg 指向的解释器不存在），请在本机重新初始化该虚拟环境。"
+        else:
+            bin_py = venv_dir / "bin/python"
+            bin_py3 = venv_dir / "bin/python3"
+            if (bin_py.is_symlink() and not bin_py.exists()) or (bin_py3.is_symlink() and not bin_py3.exists()):
+                return f"检测到 {venv_dir.name} 虚拟环境软链接已失效（可能从其他设备复制），请在本机重新运行初始化脚本重建该环境。"
+            if values.get("home") and not Path(values["home"]).exists():
+                return f"检测到 {venv_dir.name} 来自其他设备或原 Python 已失效（pyvenv.cfg 指向的路径不存在），请在本机重新运行初始化脚本重建该环境。"
+        return None
+
+    @classmethod
+    def _resolve_venv_python(cls, venv_dir: Path) -> tuple[Path, list[Path]]:
+        """Launch the real interpreter directly on Windows (avoid venvlauncher child PIDs) and discover POSIX site-packages."""
+        if not venv_dir.is_dir():
+            return venv_dir / ".venv_missing", []
+        if cls._venv_stale_hint(venv_dir) is not None:
+            return venv_dir / ".venv_stale_pyvenv_cfg", []
+        if os.name == "nt":
+            site_dir = venv_dir / "Lib/site-packages"
+            site_paths = [site_dir.resolve()] if site_dir.is_dir() else []
+            fallback = venv_dir / "Scripts/python.exe"
+            cfg = venv_dir / "pyvenv.cfg"
+            if cfg.is_file() and site_paths:
+                values = cls._parse_pyvenv_cfg(cfg)
+                candidates = []
+                if values.get("executable"):
+                    candidates.append(Path(values["executable"]))
+                if values.get("home"):
+                    candidates.append(Path(values["home"]) / "python.exe")
+                for candidate in candidates:
+                    if candidate.is_file() and candidate.name.lower() == "python.exe":
+                        return candidate.resolve(), site_paths
+            return fallback, site_paths
+
+        site_paths = [
+            p.resolve()
+            for p in sorted((venv_dir / "lib").glob("python*/site-packages"), reverse=True)
+            if p.is_dir()
+        ]
+        if not site_paths and (venv_dir / "lib/site-packages").is_dir():
+            site_paths = [(venv_dir / "lib/site-packages").resolve()]
+        for rel in ("bin/python", "bin/python3"):
+            candidate = venv_dir / rel
+            if candidate.is_file():
+                return candidate, site_paths
+        return venv_dir / "bin/python", site_paths
+
+    @classmethod
+    def start(cls, root: Path, *, cookie_file: Path | None = None) -> "DouyinAPI":
+        root = Path(root).resolve()
+        api_dir = root / "tools/douyin-api"
+        venv_dir = api_dir / ".venv"
+        python_exe, extra_paths = cls._resolve_venv_python(venv_dir)
+        bridge = Path(__file__).resolve().with_name("douyin_bridge.py")
+        if not python_exe.is_file():
+            stale = cls._venv_stale_hint(venv_dir)
+            if stale:
+                raise DouyinBridgeError(f"tools/douyin-api/.venv 不可用：{stale}", "tool_missing")
+            raise DouyinBridgeError("未检测到 tools/douyin-api/.venv，请先部署抖音解析依赖。", "tool_missing")
+        if not bridge.is_file():
+            raise DouyinBridgeError("未找到 frametrace/douyin_bridge.py。", "tool_missing")
+        cookie_path = (cookie_file if cookie_file is not None else root / "data/douyin_cookie.txt").resolve()
+        if not cookie_path.is_relative_to(root):
+            raise DouyinBridgeError("抖音 Cookie 路径必须位于 FrameTrace 工作区内。")
+
+        with socket.socket() as reserve:
+            reserve.bind(("127.0.0.1", 0))
+            port = reserve.getsockname()[1]
+        token = secrets.token_hex(32)
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if k.upper()
+            in {"PATH", "SYSTEMROOT", "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "PATHEXT", "COMSPEC"}
+        }
+        py_paths = [str(api_dir / "src"), *(str(p) for p in extra_paths)]
+        env.update(
+            FRAMETRACE_DOUYIN_PORT=str(port),
+            FRAMETRACE_DOUYIN_TOKEN=token,
+            FRAMETRACE_DOUYIN_COOKIE_FILE=str(cookie_path),
+            PYTHONNOUSERSITE="1",
+            PYTHONPATH=os.pathsep.join(py_paths),
+            PYTHONIOENCODING="utf-8",
+        )
+        proc = subprocess.Popen(
+            [str(python_exe), "-B", str(bridge)],
+            cwd=api_dir,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        client = cls(proc, port, token)
+        try:
+            if os.name == "nt":
+                from .downloads import WindowsProcessOwner
+
+                client.owner = WindowsProcessOwner(proc)
+            for _ in range(80):
+                if proc.poll() is not None:
+                    break
+                try:
+                    info = client.health()
+                    if info.get("ok") is True and info.get("service") == BRIDGE_SERVICE:
+                        if os.name == "nt":
+                            rows = subprocess.check_output(["netstat", "-ano", "-p", "tcp"], timeout=5).splitlines()
+                            if any(
+                                len(cols := row.split()) == 5
+                                and cols[1] == f"127.0.0.1:{port}".encode()
+                                and cols[-1] == str(proc.pid).encode()
+                                for row in rows
+                            ):
+                                return client
+                        else:
+                            return client
+                except (ToolError, subprocess.SubprocessError):
+                    pass
+                time.sleep(0.1)
+            raise DouyinBridgeError("本机抖音解析服务启动或所有权校验失败。", "tool_missing")
+        except BaseException:
+            client.close()
+            raise

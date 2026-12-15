@@ -1,0 +1,80 @@
+/*
+ * FrameTrace native Border Beam adapter — rotate / full-border / md / dark-ocean.
+ * Design source: Jakubantalik/border-beam (MIT), https://github.com/Jakubantalik/border-beam
+ * Reference: https://libraries.dev/beam. See ../THIRD-PARTY-NOTICES.md.
+ * Independently authored from the supplied public design description offline.
+ * This is NOT the original React component or an installed npm package.
+ */
+@property --ft-beam-angle {
+  syntax: "<angle>";
+  inherits: true;
+  initial-value: 0deg;
+}
+
+/* The ordinary border also works when masks or @property are unavailable. */
+.search-box {
+  position:relative; isolation:isolate; overflow:visible;
+  border:1px solid #486279; border-radius:12px; background:#101722;
+  box-shadow:none;
+}
+.search-box:focus-within { border-color:#9ceeff; box-shadow:none; }
+.search-box > :not(.search-border-beam):not(.sr-only) { position:relative; z-index:1; }
+.search-box::before {
+  content:""; position:absolute; inset:-1px; padding:1px; border-radius:inherit;
+  background:linear-gradient(115deg,#67d9ed,#7299f0 48%,#ae88e5 82%,#67d9ed);
+  -webkit-mask:linear-gradient(#fff 0 0) content-box,linear-gradient(#fff 0 0);
+  mask:linear-gradient(#fff 0 0) content-box,linear-gradient(#fff 0 0);
+  -webkit-mask-composite:xor; mask-composite:exclude;
+  pointer-events:none; z-index:0; opacity:.65;
+}
+.search-box .search-border-beam {
+  position:absolute; inset:-1px; border-radius:inherit; z-index:0;
+  pointer-events:none; overflow:visible;
+  animation:frametrace-beam-rotate 6s linear infinite;
+}
+.search-border-beam .beam-rim,
+.search-border-beam .beam-halo,
+.search-border-beam .beam-ring {
+  position:absolute; inset:0; border-radius:inherit; pointer-events:none;
+}
+/* A single rotating angular window visits ALL four sides. Each layer keeps its
+   rounded border-ring mask, so no sweep ever paints over the input's interior. */
+.search-border-beam .beam-ring {
+  -webkit-mask-image:conic-gradient(from var(--ft-beam-angle),transparent 0deg 225deg,#000 265deg 315deg,transparent 360deg);
+  mask-image:conic-gradient(from var(--ft-beam-angle),transparent 0deg 225deg,#000 265deg 315deg,transparent 360deg);
+}
+.search-border-beam .beam-ring::before {
+  content:""; position:absolute; inset:0; border-radius:inherit; padding:1px;
+  background:
+    radial-gradient(ellipse 55% 120% at 0% 0%,#b5ffff 0%,#4deaff 28%,transparent 76%),
+    radial-gradient(ellipse 50% 110% at 100% 0%,#d3b5ff 0%,#9274ff 30%,transparent 76%),
+    radial-gradient(ellipse 60% 120% at 100% 100%,#71cbff 0%,#497cff 35%,transparent 78%),
+    radial-gradient(ellipse 65% 110% at 0% 100%,#85f4ff 0%,#33baff 30%,transparent 76%),
+    linear-gradient(110deg,#73eeff,#8b9dff 50%,#bd96ff);
+  -webkit-mask:linear-gradient(#fff 0 0) content-box,linear-gradient(#fff 0 0);
+  mask:linear-gradient(#fff 0 0) content-box,linear-gradient(#fff 0 0);
+  -webkit-mask-composite:xor; mask-composite:exclude;
+  pointer-events:none;
+}
+/* Blur is on the OUTER wrapper, after both masks. Its 6px radius spreads a
+   localized ambient bloom about 12px beyond the rim without clipping corners. */
+.search-border-beam .beam-halo { filter:blur(6px); opacity:1; }
+.search-border-beam .beam-halo .beam-ring::before { padding:3px; }
+.search-border-beam .beam-rim { opacity:1; }
+@keyframes frametrace-beam-rotate {
+  from { --ft-beam-angle:0deg; }
+  to { --ft-beam-angle:360deg; }
+}
+
+:root[data-glow="off"] .search-box::before,
+:root[data-glow="off"] .search-border-beam { display:none; animation:none; }
+:root[data-glow="off"] .search-box { border-color:#54778f; box-shadow:none; }
+:root[data-glow="off"] .search-box:focus-within { border-color:#9ceeff; }
+:root[data-reduced-motion="true"] .search-border-beam { display:none; animation:none; }
+@media (prefers-reduced-motion:reduce) {
+  .search-box .search-border-beam { display:none; animation:none; }
+}
+@supports not ((mask-composite:exclude) or (-webkit-mask-composite:xor)) {
+  .search-box::before,.search-box .search-border-beam { display:none; }
+}
+@media (max-width:600px) { .search-box { border-radius:10px; } }

@@ -1,0 +1,42 @@
+{
+  "id": "offline107",
+  "title": "Offline format fixture",
+  "extractor": "fixture",
+  "webpage_url": "https://example.invalid/offline",
+  "formats": [
+    {
+      "format_id": "mp4-1080",
+      "url": "https://example.invalid/1080.mp4",
+      "ext": "mp4",
+      "width": 1920,
+      "height": 1080,
+      "vcodec": "avc1",
+      "acodec": "aac",
+      "quality": 100
+    },
+    {
+      "format_id": "webm-2160",
+      "url": "https://example.invalid/2160.webm",
+      "ext": "webm",
+      "width": 3840,
+      "height": 2160,
+      "vcodec": "vp9",
+      "acodec": "none",
+      "quality": 1
+    },
+    {
+      "format_id": "audio",
+      "url": "https://example.invalid/audio.webm",
+      "ext": "webm",
+      "vcodec": "none",
+      "acodec": "opus",
+      "abr": 128
+    }
+  ],
+  "progress": {
+    "status": "downloading",
+    "downloaded_bytes": 25,
+    "total_bytes": 100,
+    "speed": 2048
+  }
+}
