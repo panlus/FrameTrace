@@ -81,7 +81,7 @@ def verify(image, version):
     with tempfile.TemporaryDirectory() as temp:
         base = Path(temp).resolve()
         mount = base / "mounted"
-        home = base / "Clean User"
+        home = base / "帧迹 Clean User"
         app = home / "Applications/FrameTrace.app"
         app.parent.mkdir(parents=True)
         run("/usr/bin/hdiutil", "attach", "-readonly", "-nobrowse", "-mountpoint", mount, image)

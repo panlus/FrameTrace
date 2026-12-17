@@ -8,11 +8,20 @@ int main(int argc, char **argv) {
         NSString *home = [root stringByAppendingPathComponent:@"runtime/python"];
         NSString *python = [home stringByAppendingPathComponent:@"bin/python3.12"];
         BOOL smoke = argc == 2 && strcmp(argv[1], "--self-test") == 0;
+        // Finder and isolated runners can start without a UTF-8 locale.
+        // Set it before CPython decodes paths, argv or the Chinese desktop log.
+        PyPreConfig pre;
+        PyPreConfig_InitIsolatedConfig(&pre);
+        pre.utf8_mode = 1;
+        PyStatus status = Py_PreInitialize(&pre);
         PyConfig cfg;
         PyConfig_InitIsolatedConfig(&cfg);
         cfg.write_bytecode = 0;
         cfg.parse_argv = 0;
-        PyStatus status = PyConfig_SetBytesString(&cfg, &cfg.home, home.fileSystemRepresentation);
+        if (!PyStatus_Exception(status))
+            status = PyConfig_SetString(&cfg, &cfg.stdio_encoding, L"utf-8");
+        if (!PyStatus_Exception(status))
+            status = PyConfig_SetBytesString(&cfg, &cfg.home, home.fileSystemRepresentation);
         if (!PyStatus_Exception(status))
             status = PyConfig_SetBytesString(&cfg, &cfg.executable, python.fileSystemRepresentation);
         char *args[] = {"FrameTrace", (char *)root.fileSystemRepresentation, smoke ? "check" : "start"};
