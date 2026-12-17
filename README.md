@@ -1,4 +1,9 @@
-# FrameTrace 帧迹
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/panlus/FrameTrace/main/docs/images/frametrace-dark.png">
+    <img alt="FrameTrace 帧迹" width="288" src="https://raw.githubusercontent.com/panlus/FrameTrace/main/docs/images/frametrace-light.png">
+  </picture>
+</h1>
 
 帧迹帮你收藏 11 个平台的视频参考，按镜头生成图文报告，再用一句旁白找回片段。**只收藏无需 AI。**
 
