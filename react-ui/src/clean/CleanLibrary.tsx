@@ -164,9 +164,9 @@ export function CleanLibrary({ ref, items, folders, tags: catalogTags, tasks, ac
     } catch (reason) {
       const message = errorMessage(reason);
       setCardErrors(current => ({ ...current, [id]: message }));
-      const source = items.find(item => item.id === id)?.source;
-      if (source && retryResolve && reason instanceof ApiError) {
-        actions.platformHelp?.({ source, code: reason.code, operation: '解析', retry: retryResolve });
+      const failed = items.find(item => item.id === id);
+      if (failed && retryResolve && reason instanceof ApiError) {
+        actions.platformHelp?.({ source: failed.source, url: failed.url, code: reason.code, operation: '解析', retry: retryResolve });
       }
       notify(message, 'error');
     } finally {

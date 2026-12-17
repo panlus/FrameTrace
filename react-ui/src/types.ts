@@ -46,7 +46,7 @@ export interface TagCatalog { tags: { name: string; count: number }[] }
 export interface LibraryResponse { items: Bookmark[]; total: number; filtered: number }
 export interface FoldersResponse { items: Folder[]; total: number; unclassified: number }
 export interface Capabilities {
-  system?: string; cobalt?: boolean; douyin_api?: boolean;
+  system?: string; mac_app?: boolean; cobalt?: boolean; douyin_api?: boolean; douyin_guest?: boolean;
   douyin_state?: 'missing' | 'disabled' | 'failed' | 'started';
   cancel_download?: boolean; yt_dlp: boolean; metadata_resolution?: boolean; vimeo_public_metadata?: boolean;
   download: boolean; fts5: boolean; analysis: boolean; folders: boolean; tags: boolean;

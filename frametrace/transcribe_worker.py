@@ -39,6 +39,17 @@ def _register_cuda_dlls() -> None:
         pass
 
 
+def check_vocal_imports() -> None:
+    """Import the delayed BS-RoFormer path without allocating a model or fetching weights."""
+    from audio_separator.separator import Separator
+    from audio_separator.separator.architectures.mdxc_separator import MDXCSeparator
+    from audio_separator.separator.uvr_lib_v5.roformer.bs_roformer import BSRoformer
+    import audioread
+
+    if not all(callable(entry) for entry in (Separator, MDXCSeparator, BSRoformer, audioread.audio_open)):
+        raise ImportError("人声分离依赖入口不完整")
+
+
 def _probe_capabilities() -> dict:
     info = {
         "ok": True,
@@ -65,7 +76,7 @@ def _probe_capabilities() -> dict:
         except Exception:
             pass
         try:
-            from audio_separator.separator import Separator  # noqa: F401
+            check_vocal_imports()
             info["audio_separator"] = True
         except Exception:
             pass

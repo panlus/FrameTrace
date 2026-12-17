@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR"
 
 echo "============================================================"
-echo " FrameTrace 帧迹 v1.1.5 · macOS 一键环境初始化"
+echo " FrameTrace 帧迹 v1.1.6 · macOS 一键环境初始化"
 echo "============================================================"
 
 if command -v brew >/dev/null 2>&1; then
@@ -65,7 +65,7 @@ fi
 chmod +x "$SCRIPT_DIR/FrameTrace.command" "$SCRIPT_DIR/setup-macos.command" 2>/dev/null || true
 
 echo ""
-read -r -p "[3/4] 是否初始化本地 AI 镜头切分与 Whisper 语音转录环境（约需下载 800MB+ 依赖）？[y/N] " REPLY_AI
+read -r -p "[3/4] 是否安装或修复镜头切分、Whisper 转录与人声分离（依赖和首次使用的模型可能需数 GB，Apple Silicon 需兼容的 PyTorch）？[y/N] " REPLY_AI
 if [[ "$REPLY_AI" =~ ^[Yy]$ ]]; then
     "$PYTHON_BIN" -B "$SCRIPT_DIR/scripts/setup_local_ai.py"
 else

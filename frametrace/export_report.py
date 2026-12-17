@@ -1497,6 +1497,7 @@ def _complete_print(data: bytes, title: str) -> bool:
 
 
 def _print_pdf(browsers: list[Path], html_file: Path, title: str, timeout: float) -> bytes:
+    logger = logging.getLogger(__name__)
     deadline = time.monotonic() + timeout
     failures = []
     code = "pdf_timeout"
@@ -1549,12 +1550,14 @@ def _print_pdf(browsers: list[Path], html_file: Path, title: str, timeout: float
             code, stage = "pdf_timeout", "渲染超时"
         except OSError as exc:
             code, stage = "pdf_exec_failed", f"启动失败（系统码 {exc.errno}）"
-        if valid is None or rc:
-            reason = f"{name} {stage}，退出码 {rc if rc is not None else '无'}，{'有' if pdf_file.is_file() else '无'}产物"
-            logging.getLogger(__name__).warning("PDF %s", reason)
-            failures.append(reason)
+        reason = f"{name} {stage}，退出码 {rc if rc is not None else '无'}，{'有' if pdf_file.is_file() else '无'}产物"
+        level = logging.WARNING if valid is None or rc else logging.INFO
+        logger.log(level, "PDF 尝试 %d/%d · %s", i + 1, len(browsers), reason)
         if valid is not None:
+            logger.info("PDF 最终成功 · %s · %d 字节", name, len(valid))
             return valid
+        failures.append(reason)
+    logger.warning("PDF 最终失败 · %s · 共尝试 %d 次", code, len(failures))
     detail = "。".join(failures) or "生成超时"
     raise ExportError(code, f"PDF 导出失败。{detail}。请使用浏览器打印。")
 
@@ -1569,6 +1572,7 @@ def export_pdf_file(store: LibraryStore, report_id: int, *, include_transcript: 
     if not browsers:
         reason = ("指定的 PDF 浏览器不可用" if os.environ.get("FRAMETRACE_PDF_BROWSER", "").strip()
                   else "未检测到本机 Microsoft Edge 或 Google Chrome")
+        logging.getLogger(__name__).warning("PDF 最终失败 · pdf_browser_missing")
         raise ExportError("pdf_browser_missing", f"{reason}，请改用浏览器打印。")
 
     try:
@@ -1580,6 +1584,7 @@ def export_pdf_file(store: LibraryStore, report_id: int, *, include_transcript: 
             html_file.write_text(html_doc, encoding="utf-8")
             pdf_bytes = _print_pdf(browsers, html_file, report["title"], timeout)
     except OSError as exc:
+        logging.getLogger(__name__).warning("PDF 最终失败 · 临时文件操作 · 系统码 %s", exc.errno)
         raise ExportError("pdf_render_failed", f"PDF 临时文件操作失败（系统码 {exc.errno}），请使用浏览器打印。") from None
 
     stem = safe_export_stem(report)

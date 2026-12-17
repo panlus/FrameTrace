@@ -856,6 +856,13 @@ def _merge_usage(u1: dict | None, u2: dict | None) -> dict:
         v = int((u1 or {}).get(key, 0) or 0) + int((u2 or {}).get(key, 0) or 0)
         if v > 0:
             merged[key] = v
+    # Preserve the provider's accounting only if every reasoning part agrees.
+    parts = [u for u in (u1, u2) if u]
+    modes = [u.get("reasoning_in_output") for u in parts if u.get("reasoning_tokens")]
+    if modes and isinstance(modes[0], bool) and all(mode is modes[0] for mode in modes):
+        merged["reasoning_in_output"] = modes[0]
+    if any("total_tokens" not in u for u in parts):
+        merged.pop("total_tokens", None)
     return merged
 
 

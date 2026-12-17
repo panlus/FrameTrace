@@ -19,9 +19,10 @@ from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 from .download_files import checked_path, media_file, publish_media, safe_basename
-from .cobalt import CobaltFetchError, CompatibilityError
+from .cobalt import CobaltFetchError, CobaltImage, CompatibilityError
 from .sources import POST_ROUTES, parse_video_url
-from .tools import Resolver, ToolError, douyin_unavailable, _mana_video_data, _mana_video_id, _xhs_note_id, _xhs_page_data
+from .mac_app import ROOT, is_bundle, user_workspace
+from .tools import Resolver, ToolError, douyin_unavailable, _mana_video_data, _mana_video_id, _post_identity, _xhs_note_id, _xhs_page_data
 
 
 PROGRESSIVE_FORMAT = "best[ext=mp4]/best"
@@ -242,7 +243,9 @@ class OutputReader:
 
 def find_ffmpeg(workspace: Path | None = None, path: str | None = None) -> Path | None:
     """Probe files only; never execute a tool or search the working directory."""
-    root = (workspace or Path(__file__).resolve().parents[1]).resolve()
+    root = (workspace or ROOT).resolve()
+    if is_bundle(ROOT) and root == user_workspace(ROOT):
+        root = ROOT
     if os.name == "nt":
         candidates = [
             root / "tools/ffmpeg.exe",
@@ -398,8 +401,9 @@ def _probe_av(file: Path, ffmpeg: Path, media_info=None, *, allow_video_only: bo
         result = subprocess.run(
             [str(probe), "-v", "error", "-protocol_whitelist", "file",
              "-format_whitelist", "mov,matroska,webm,flv,avi,ogg,mpegts",
-             "-show_entries", "stream=codec_type,codec_name:stream_disposition=attached_pic:format=duration:format_tags=title,artist",
-             "-of", "json", str(file)], capture_output=True, timeout=20, check=True)
+             "-show_entries", "stream=codec_type,codec_name:stream_disposition=attached_pic:format=duration,format_name:format_tags=title,artist",
+             "-of", "json", str(file)], capture_output=True, timeout=20, check=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         document = json.loads(result.stdout)
         streams = document["streams"]
         if media_info is not None:
@@ -409,12 +413,15 @@ def _probe_av(file: Path, ffmpeg: Path, media_info=None, *, allow_video_only: bo
         kinds = {s.get("codec_type") for s in streams if isinstance(s, dict)
                  and s.get("codec_name") not in (None, "", "unknown", "none")
                  and isinstance(s.get("disposition"), dict) and not s["disposition"].get("attached_pic")}
+        if media_info is not None:
+            media_info["has_video"] = "video" in kinds
         return ("video" in kinds) if allow_video_only else ({"video", "audio"} <= kinds)
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         return False
 
 
-def final_media(stdout: str, target: Path, ffmpeg: Path | None, media_info=None, *, allow_video_only: bool = False) -> list[Path]:
+def final_media(stdout: str, target: Path, ffmpeg: Path | None, media_info=None, *, allow_video_only: bool = False, require_probe: bool = False,
+                instagram_id: str | None = None) -> list[Path]:
     """Require after_move evidence plus A/V selection; this is not a decode test."""
     lines = [line[len(RESULT_PREFIX):] for line in stdout.splitlines() if line.startswith(RESULT_PREFIX)]
     if len(lines) != 1:
@@ -422,6 +429,9 @@ def final_media(stdout: str, target: Path, ffmpeg: Path | None, media_info=None,
     try:
         info = json.loads(lines[0])
         if not isinstance(info, dict) or not isinstance(info.get("filepath"), str):
+            return []
+        if instagram_id and (info.get("id") != instagram_id or info.get("playlist_id") is not None
+                             or info.get("playlist_index") is not None):
             return []
         selected = info.get("requested_formats")
         if selected:
@@ -434,7 +444,7 @@ def final_media(stdout: str, target: Path, ffmpeg: Path | None, media_info=None,
         file = Path(info["filepath"])
         if not file.is_absolute() or file.parent != target or not media_file(file):
             return []
-        if not has_codec("vcodec") or not has_codec("acodec"):
+        if require_probe or not has_codec("vcodec") or not has_codec("acodec"):
             if not ffmpeg or list(target.iterdir()) != [file]:
                 return []
             probed = _probe_av(file, ffmpeg, media_info, allow_video_only=True) if allow_video_only else _probe_av(file, ffmpeg, media_info)
@@ -718,6 +728,8 @@ class DownloadManager:
                 raise ToolError("MANA 下载仅支持公开视频作品页链接（/video/detail?id=...）。")
         elif video["source"] in POST_ROUTES:
             if not self.cobalt and video["source"] not in ("pinterest", "tiktok"):
+                if is_bundle(ROOT):
+                    raise ToolError("内置 Cobalt 未启动。请从菜单栏退出并重开 FrameTrace.app。")
                 raise ToolError("本机 Cobalt 不可用（X / Instagram / Reddit / Vimeo 下载依赖 Cobalt 服务；Windows 安装版已内置，macOS 或源码目录请先初始化 tools/cobalt 与 Node.js）。")
         elif video["source"] not in ("youtube", "bilibili"):
             raise ToolError("此平台暂仅支持原站链接收藏。")
@@ -891,6 +903,8 @@ class DownloadManager:
             run_quality = self.quality
         target = run_staging / task_id
         created = False
+        source = None
+        instagram_id = None
         try:
             if not re.fullmatch(r"[a-f0-9]{32}", task_id):
                 raise ValueError("Invalid task ID")
@@ -959,9 +973,22 @@ class DownloadManager:
                                  percent=100 * size / total if total else None)
                 tick(0, None)
                 try:
-                    if not ffmpeg or (source in ("pinterest", "tiktok") and not ffmpeg.with_name("ffprobe" + ffmpeg.suffix).is_file()):
+                    if not ffmpeg or not ffmpeg.with_name("ffprobe" + ffmpeg.suffix).is_file():
                         raise CobaltFetchError("Cobalt 下载需要 FFprobe 校验音视频流。")
                     cobalt_file = self.cobalt.download(task["url"], target, tick, quality=_cobalt_quality(run_quality), filenames=filenames)
+                except CobaltImage:
+                    # A single video may be shared as either /p/ or /reel/.
+                    # Keep its bookmark URL and bind the anonymous retry to its shortcode.
+                    if (source != "instagram" or not urlsplit(task["url"]).path.startswith(("/p/", "/reel/"))
+                            or not self.executable or any(target.iterdir())):
+                        raise
+                    instagram_id = _post_identity(source, task["url"])
+                    if not instagram_id:
+                        raise
+                    tick(0, None)
+                    cobalt_fallback = True
+                    self._update(task_id, phase="preparing", attempts=[{"engine": "cobalt", "category": "image",
+                                                                       "message": "仅返回封面，改用原帖获取视频。"}])
                 except (CompatibilityError, CobaltFetchError) as exc:
                     if source in ("pinterest", "tiktok") and self.executable and not any(target.iterdir()):
                         cobalt_fallback = True
@@ -982,13 +1009,15 @@ class DownloadManager:
                 _stdout = RESULT_PREFIX + json.dumps({"filepath": str(cobalt_file)})
                 self._update(task_id, attempts=[{"engine": "cobalt"}])
             else:
-                extractor = {"pinterest": "Pinterest", "tiktok": "TikTok", "xiaohongshu": "XiaoHongShu"}.get(source)
+                extractor = {"instagram": "Instagram", "pinterest": "Pinterest", "tiktok": "TikTok", "xiaohongshu": "XiaoHongShu"}.get(source)
                 def build_ytdlp_args(use_extractor, target_url, output_name="media.%(ext)s"):
                     return [self.executable, "--ignore-config", "--js-runtimes", "node", "--no-cache-dir", "--no-playlist", "--restrict-filenames",
                             *(["--use-extractors", use_extractor] if use_extractor else []),
                             *(["--use-extractors", "Vimeo", "--match-filter",
                                "!is_live & live_status!=?is_upcoming & live_status!=?post_live"]
                               if target_url.startswith("https://vimeo.com/") else []),
+                            *(["--match-filter", f"id={instagram_id} & !playlist_id & !playlist_index"]
+                              if instagram_id else []),
                             "--progress", "--newline", "--progress-delta", "0.5",
                             "--progress-template", "download:" + PROGRESS_PREFIX + "%(progress)j",
                             "--progress-template", "postprocess:" + POST_PREFIX + "%(progress.status)s", "--no-overwrites", "--socket-timeout", "15", "--retries", "1",
@@ -996,7 +1025,8 @@ class DownloadManager:
                             "--format", _ytdlp_format(run_quality, bool(ffmpeg)),
                             *( ["--ffmpeg-location", str(ffmpeg), "--format-sort", "res",
                                 "--format-sort-force", "--merge-output-format", "mp4/mkv"] if ffmpeg else [] ),
-                            "--no-simulate", "--print", FINAL_TEMPLATE,
+                            "--no-simulate", "--print",
+                            FINAL_TEMPLATE.replace("{filepath", "{id,playlist_id,playlist_index,filepath") if instagram_id else FINAL_TEMPLATE,
                             *( ["--cookies-from-browser", browser_cookies] if browser_cookies else [] ),
                             "--paths", str(target), "--output", output_name, "--", target_url]
 
@@ -1029,12 +1059,19 @@ class DownloadManager:
             if self._closing:
                 raise ToolError("服务已停止，下载已终止。可能留下 .part 文件。")
             if code != 0:
+                if instagram_id and diagnostic.category == "login_required":
+                    raise ToolError("Instagram 要求登录，本次匿名下载无法继续。")
+                if instagram_id and re.search(
+                        rf"^ERROR: \[Instagram\] {re.escape(instagram_id)}: (?:There is )?no video in this post\b",
+                        stderr, re.I | re.M):
+                    raise ToolError("此帖没有可下载的视频流。", "no_video")
                 raise ToolError(download_error(diagnostic, task["url"], ffmpeg))
-            files = (
-                final_media(_stdout, target, ffmpeg, media_info, allow_video_only=True)
-                if (mana_file or xhs_origin)
-                else final_media(_stdout, target, ffmpeg, media_info)
-            )
+            if mana_file or xhs_origin:
+                files = final_media(_stdout, target, ffmpeg, media_info, allow_video_only=True)
+            elif instagram_id:
+                files = final_media(_stdout, target, ffmpeg, media_info, require_probe=True, instagram_id=instagram_id)
+            else:
+                files = final_media(_stdout, target, ffmpeg, media_info)
             with self._lock:
                 attempts = self._tasks[task_id]["attempts"]
                 self._tasks[task_id]["attempts"] = [*attempts[:-1], {**attempts[-1], "category": "validated" if files else "validation"}]
@@ -1043,7 +1080,13 @@ class DownloadManager:
                     raise ToolError("MANA 媒体未通过 FFprobe 视频流校验。")
                 if douyin_file:
                     raise ToolError("抖音媒体未通过 FFprobe 音视频双流校验。")
-                if cobalt_file:
+                if cobalt_file or instagram_id:
+                    if media_info.get("has_video") is False:
+                        raise ToolError("此帖没有可下载的视频流。", "no_video")
+                    if "has_video" not in media_info:
+                        raise ToolError("无法识别媒体格式，请检查原帖是否为单条视频。", "unknown_media")
+                    if instagram_id:
+                        raise ToolError("Instagram 媒体未通过 FFprobe 音视频双流校验。")
                     raise ToolError("Cobalt 媒体未通过 FFprobe 音视频双流校验。")
                 raise ToolError(DIAGNOSTIC_MESSAGES["validation"])
             info = json.loads(_stdout[len(RESULT_PREFIX):])
@@ -1052,6 +1095,13 @@ class DownloadManager:
             elif douyin_file:
                 info = self._douyin_archive(task["url"], douyin_meta, media_info)
             elif cobalt_file:
+                container = media_info.get("format_name", "").split(",")[0]
+                suffix = {"mov": ".mp4", "matroska": ".mkv", "flv": ".flv", "avi": ".avi",
+                          "ogg": ".ogv", "mpegts": ".ts"}.get(container)
+                if suffix and not (container == "mov" and cobalt_file.suffix == ".mov"
+                                   or container == "matroska" and cobalt_file.suffix == ".webm"):
+                    if suffix != cobalt_file.suffix:
+                        files[0] = cobalt_file.rename(cobalt_file.with_suffix(suffix))
                 info = self._cobalt_archive(task["url"], filenames, media_info)
             else:
                 if xhs_origin:
@@ -1087,8 +1137,8 @@ class DownloadManager:
                 try:
                     checked_path(target)
                     with self._lock:
-                        cancelled = self._tasks[task_id]["status"] == "cancelling"
-                    if cancelled:
+                        status = self._tasks[task_id]["status"]
+                    if status == "cancelling" or (source == "instagram" and status == "failed"):
                         # Only direct, regular outputs of this worker in its fresh private directory.
                         for entry in target.iterdir():
                             checked_path(entry)

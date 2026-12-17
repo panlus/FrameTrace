@@ -20,7 +20,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qsl, quote, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
-from .sources import SourceError, external_search_url, extract_share_url, parse_metadata_url, parse_video_url, safe_thumbnail, select_thumbnail
+from .mac_app import is_bundle
+from .sources import SourceError, extract_share_url, parse_metadata_url, parse_video_url, safe_thumbnail, select_thumbnail
 
 
 class ToolError(RuntimeError):
@@ -31,6 +32,8 @@ class ToolError(RuntimeError):
 
 def douyin_unavailable(state: str) -> ToolError:
     if state == "missing":
+        if is_bundle(Path(__file__).resolve().parents[1]):
+            return ToolError("未检测到内置抖音组件。请从原 DMG 重新安装 FrameTrace.app。", "douyin_missing")
         setup = r".\setup-local-ai.cmd --douyin-only" if os.name == "nt" else "./setup-macos.command"
         return ToolError(f"未安装抖音组件。请在程序目录运行 {setup}，完成后退出并重开帧迹。", "douyin_missing")
     if state == "failed":
@@ -38,7 +41,7 @@ def douyin_unavailable(state: str) -> ToolError:
     return ToolError("抖音组件未启用。请用桌面启动器打开帧迹，或用 --douyin-api 启动服务。", "douyin_disabled")
 
 
-SETUP_MESSAGE = "未检测到可用的 yt-dlp。Windows 请运行项目 setup-yt-dlp.cmd，macOS 请运行 brew install yt-dlp 或放入 tools/yt-dlp，然后重启 FrameTrace；信息补全不需要 ffmpeg。"
+SETUP_MESSAGE = "内置 yt-dlp 不可用，请从原 DMG 重新安装 FrameTrace.app。" if is_bundle(Path(__file__).resolve().parents[1]) else "未检测到可用的 yt-dlp。Windows 请运行项目 setup-yt-dlp.cmd，macOS 请运行 brew install yt-dlp 或放入 tools/yt-dlp，然后重启 FrameTrace；信息补全不需要 ffmpeg。"
 VIMEO_PUBLIC_FAILURE = "Vimeo 公开元数据暂不可用；视频可能受限或网络不可达。可稍后重试或仅收藏链接。"
 OEMBED_MAX_BYTES = 256 * 1024
 METADATA_MAX_BYTES = 8_000_000
@@ -861,13 +864,8 @@ class Resolver:
     def _extract(self, target: str) -> dict:
         if not self.executable:
             raise ToolError(SETUP_MESSAGE, "tool_missing")
-        # Do not apply a per-video print template to ytsearch8:/bilisearch8:.
-        # Only already validated, supported single-video URLs use projection.
-        try:
-            single = parse_metadata_url(target)
-        except SourceError:
-            single = None
-        projected = single is not None and single["source"] in ("youtube", "bilibili")
+        single = parse_metadata_url(target)
+        projected = single["source"] in ("youtube", "bilibili")
         output = ["--print", METADATA_TEMPLATE] if projected else ["--dump-single-json"]
         extractor = {
             "tiktok": "TikTok",
@@ -876,12 +874,9 @@ class Resolver:
             "pinterest": "Pinterest",
             "reddit": "Reddit",
             "instagram": "Instagram",
-        }.get(single["source"]) if single else None
+        }.get(single["source"])
         if extractor:
             output = ["--use-extractors", extractor, *output]
-        search = target.startswith(("ytsearch8:", "bilisearch8:"))
-        if search:
-            output += ["--flat-playlist", "--ignore-errors", "--no-abort-on-error"]
         args = [self.executable, "--ignore-config", "--js-runtimes", "node", "--no-cache-dir", "--no-playlist", "--skip-download",
                 *output, "--no-warnings", "--socket-timeout", "12", "--retries", "1", "--", target]
         try:
@@ -995,63 +990,49 @@ class Resolver:
                 video["missing_fields"].append("title")
         return video
 
+    def _normalize_entries(self, entries: list, source: str) -> list[dict]:
+        """Normalize previously extracted candidates independently of link discovery."""
+        items, seen = [], set()
+        for entry in entries[:8]:
+            try:
+                video = self._search_video(entry, source)
+            except (SourceError, ToolError, ValueError, TypeError, OverflowError):
+                # A malformed candidate must not discard its usable siblings.
+                continue
+            if video and video["url"] not in seen:
+                seen.add(video["url"])
+                if video["verified"]:
+                    self._remember(video)
+                items.append(video)
+        if source == "bilibili":
+            _bili_enrich(items)
+        return items
+
     def discover(self, query: str, source: str) -> dict:
         if not isinstance(query, str) or not query.strip() or len(query) > 4096:
-            raise SourceError("请输入视频链接或搜索关键词。")
+            raise SourceError("请粘贴视频链接或含链接的分享文案。")
         query = query.strip()
-        extracted_share = extract_share_url(query)
-        if extracted_share:
-            query = extracted_share
-        # Any scheme or common domain-like input is treated as a URL, never as an extractor argument.
-        is_url = "://" in query or query.lower().startswith(("http:", "https:", "file:", "javascript:", "data:", "ftp:"))
-        if is_url:
-            video = parse_video_url(query)
-            try:
-                if (video["source"] == "douyin" and self.douyin_api is not None
-                        and urlsplit(video["url"]).hostname == "v.douyin.com"):
-                    expanded = self.douyin_api.expand(video["url"])
-                    if not isinstance(expanded, str) or not re.fullmatch(r"https://www\.douyin\.com/video/[1-9][0-9]{14,21}", expanded):
-                        raise ToolError("短链未指向受支持的抖音单视频。", "unsupported_url")
-                    video = parse_video_url(expanded)
-                    query = video["url"]
-                resolved = self.resolve(query)
-                message = "已获取视频信息；平台未提供部分字段。" if resolved["missing_fields"] else "已获取视频信息。"
-                if video["source"] == "vimeo":
-                    message += " 仅核实元数据，不代表可下载。"
-                return {"status": "resolved", "items": [resolved], "message": message, "external_url": video["url"]}
-            except ToolError as exc:
-                return {"status": "unverified", "items": [video], "external_url": video["url"],
-                        "error_code": exc.code,
-                        "message": f"解析失败：{exc} 仍可仅收藏此链接（元数据未核实）。"}
-        external = external_search_url(source, query)
-        if source not in ("youtube", "bilibili"):
-            return {"status": "external", "items": [], "external_url": external, "message": "请在原平台搜索，再粘贴视频链接进行收藏。"}
-        if not self.executable:
-            return {"status": "external", "items": [], "external_url": external,
-                    "message": "未检测到 yt-dlp，站内结果暂不可用。可前往原平台搜索后粘贴链接。"}
+        query = extract_share_url(query) or query
+        if not query.lower().startswith(("http://", "https://")):
+            raise SourceError("请粘贴视频链接或含链接的分享文案。")
+        video = parse_video_url(query)
         try:
-            info = self._extract(("ytsearch8:" if source == "youtube" else "bilisearch8:") + query)
-            entries = info.get("entries", [])
-            if not isinstance(entries, list):
-                raise ToolError("搜索返回格式不受支持。")
-            items, seen = [], set()
-            for entry in entries[:8]:
-                try:
-                    video = self._search_video(entry, source)
-                except (SourceError, ToolError, ValueError, TypeError, OverflowError):
-                    # A malformed candidate must not discard its usable siblings.
-                    continue
-                if video and video["url"] not in seen:
-                    seen.add(video["url"])
-                    if video["verified"]:
-                        self._remember(video)
-                    items.append(video)
-            if source == "bilibili":
-                _bili_enrich(items)
-            return {"status": "results", "items": items, "external_url": external,
-                    "message": f"找到 {len(items)} 个视频。" if items else "本次未取得可展示视频，可尝试原平台搜索。"}
+            if (video["source"] == "douyin" and self.douyin_api is not None
+                    and urlsplit(video["url"]).hostname == "v.douyin.com"):
+                expanded = self.douyin_api.expand(video["url"])
+                if not isinstance(expanded, str) or not re.fullmatch(r"https://www\.douyin\.com/video/[1-9][0-9]{14,21}", expanded):
+                    raise ToolError("短链未指向受支持的抖音单视频。", "unsupported_url")
+                video = parse_video_url(expanded)
+                query = video["url"]
+            resolved = self.resolve(query)
+            message = "已获取视频信息；平台未提供部分字段。" if resolved["missing_fields"] else "已获取视频信息。"
+            if video["source"] == "vimeo":
+                message += " 仅核实元数据，不代表可下载。"
+            return {"status": "resolved", "items": [resolved], "message": message, "external_url": video["url"]}
         except ToolError as exc:
-            return {"status": "error", "items": [], "external_url": external, "error_code": exc.code, "message": "搜索失败：" + str(exc)}
+            return {"status": "unverified", "items": [video], "external_url": video["url"],
+                    "error_code": exc.code,
+                    "message": f"解析失败：{exc} 仍可仅收藏此链接（元数据未核实）。"}
 
 
 if __name__ == "__main__":

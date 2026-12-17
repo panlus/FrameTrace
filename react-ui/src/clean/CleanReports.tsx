@@ -96,29 +96,28 @@ function reasoningEffortLabel(effort?: string | null, thinkingEnabled?: boolean)
 }
 
 function formatTokenCount(n: number): string {
-  if (n >= 1000) return `${(n / 1000).toFixed(1)}K`;
-  return String(Math.round(n));
+  return n.toLocaleString('zh-CN');
 }
 
 function formatUsageSummary(usage?: Record<string, unknown> | null): string | null {
   if (!usage || typeof usage !== 'object') return null;
   const num = (key: string) => {
     const val = usage[key];
-    return typeof val === 'number' && Number.isFinite(val) && val > 0 ? val : 0;
+    return typeof val === 'number' && Number.isSafeInteger(val) && val > 0 ? val : 0;
   };
   const prompt = num('prompt_tokens');
   const completion = num('completion_tokens');
   const total = num('total_tokens');
-  let reasoning = num('reasoning_tokens');
-  if (reasoning === 0 && total > 0 && prompt > 0 && completion > 0) {
-    const inferred = total - prompt - completion;
-    if (inferred > 0) reasoning = inferred;
-  }
+  const reasoning = num('reasoning_tokens');
   const parts: string[] = [];
+  if (total > 0) parts.push(`总计 ${formatTokenCount(total)}`);
   if (prompt > 0) parts.push(`输入 ${formatTokenCount(prompt)}`);
   if (completion > 0) parts.push(`输出 ${formatTokenCount(completion)}`);
-  if (reasoning > 0) parts.push(`思考 ${formatTokenCount(reasoning)}`);
-  if (parts.length === 0 && total > 0) parts.push(`总计 ${formatTokenCount(total)}`);
+  if (reasoning > 0) {
+    const note = usage.reasoning_in_output === true ? '已计入输出'
+      : usage.reasoning_in_output === false ? '未计入输出' : '计入口径未注明';
+    parts.push(`思考 ${formatTokenCount(reasoning)}（${note}）`);
+  }
   return parts.length > 0 ? parts.join(' · ') : null;
 }
 
@@ -739,7 +738,7 @@ export function CleanReports({
                     </DropdownMenu.Item>}
                     {externalUrl && <DropdownMenu.Item asChild>
                       <Button asChild variant="ghost" size="sm" className="clean-menu-item w-full justify-start rounded-md">
-                        <a href={externalUrl} target="_blank" rel="noopener noreferrer" title={`在原站打开：${realReport.bookmark_title}`}><ExternalLink size={14} />原站打开</a>
+                        <a data-ft-original href={externalUrl} target="_blank" rel="noopener noreferrer" title={`在原站打开：${realReport.bookmark_title}`}><ExternalLink size={14} />原站打开</a>
                       </Button>
                     </DropdownMenu.Item>}
                     {(linkedBookmark && onLocateBookmark || externalUrl) && <Separator className="my-1" />}

@@ -19,6 +19,7 @@ from datetime import datetime
 import hashlib
 import http.client
 import json
+import logging
 import os
 from pathlib import Path
 import secrets
@@ -28,12 +29,13 @@ import subprocess
 import sys
 import threading
 import time
+import re
 import webbrowser
 
 # Inno extracts this new file before copying the application. Its stop-only
 # entry point must work with the old embedded Python and no application imports.
 if __package__:
-    from . import __version__
+    from . import __version__, mac_app
     from .cobalt import Cobalt, cobalt_installed, find_node
     from .douyin_api import DouyinAPI
     from .export_report import find_chromium_browser
@@ -402,19 +404,55 @@ def stop_running_instance(data_dir: Path, *, app_root: Path = WORKSPACE, timeout
     return "stale_marker"
 
 
-def _win32_app_window(marker: str, *, activate: bool) -> bool:
-    """Find this launch's Chromium window even if the browser reused an existing process."""
-    import ctypes
+def _window_app_id(hwnd: int) -> str:
+    """Read PKEY_AppUserModel_ID through the shell's IPropertyStore (COM initialized by caller)."""
+    import uuid
+
+    iid = uuid.UUID("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99").bytes_le
+    key = uuid.UUID("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3").bytes_le + (5).to_bytes(4, "little")
+    ptr = ctypes.c_void_p
+    store = ptr()
+    if ctypes.windll.shell32.SHGetPropertyStoreForWindow(ptr(hwnd), iid, ctypes.byref(store)):
+        return ""
+    table = ctypes.cast(store, ctypes.POINTER(ctypes.POINTER(ptr))).contents
+    value = ctypes.create_string_buffer(32)  # PROPVARIANT, VT_LPWSTR data at offset 8
+    try:
+        get_value = ctypes.WINFUNCTYPE(ctypes.c_long, ptr, ptr, ptr)(table[5])
+        if get_value(store, key, value) or ctypes.c_ushort.from_buffer(value).value != 31:
+            return ""
+        address = ptr.from_buffer(value, 8).value
+        return ctypes.wstring_at(address) if address else ""
+    finally:
+        ctypes.windll.ole32.PropVariantClear(ctypes.byref(value))
+        ctypes.WINFUNCTYPE(ctypes.c_ulong, ptr)(table[2])(store)  # Release
+
+
+def _matches_app_id(app_id: str, marker: str) -> bool:
+    # Chromium uses host + path (not port/query) and may retain only the final
+    # ten path characters. Ordinary tabs have a different AppUserModelID.
+    if not marker or len(marker) != 10:
+        return False
+    for path in (marker, "/ft" + marker):
+        key = "127.0.0.1_" + path
+        if app_id.endswith("." + key) or ("." + key + ".") in app_id:
+            return True
+    return False
+
+
+def _win32_app_window(marker: str, *, activate: bool = False, close: bool = False) -> bool:
+    """Match a Chromium app HWND, even when its process hosts unrelated windows."""
     from ctypes import wintypes
 
     user = ctypes.WinDLL("user32", use_last_error=True)
     callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
     user.EnumWindows.argtypes = [callback_type, wintypes.LPARAM]
-    user.GetClassNameW.argtypes = user.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
     user.ShowWindowAsync.argtypes = [wintypes.HWND, ctypes.c_int]
+    user.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    user.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
     for fn in (user.IsIconic, user.IsWindowVisible, user.SetForegroundWindow):
         fn.argtypes = [wintypes.HWND]
-    text = ctypes.create_unicode_buffer(512)
+    text = ctypes.create_unicode_buffer(128)
     found = False
 
     @callback_type
@@ -424,23 +462,36 @@ def _win32_app_window(marker: str, *, activate: bool) -> bool:
             return True
         if not user.GetClassNameW(hwnd, text, len(text)) or text.value != "Chrome_WidgetWin_1":
             return True
-        if not user.GetWindowTextW(hwnd, text, len(text)) or marker not in text.value:
+        if not _matches_app_id(_window_app_id(hwnd), marker):
             return True
+        pid = wintypes.DWORD()
+        user.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        image = _win32_query_process_image(pid.value)
+        if not image or image.name.lower() not in {"chrome.exe", "msedge.exe", "chromium.exe"}:
+            return True
+        if close:
+            if _matches_app_id(_window_app_id(hwnd), marker):
+                found = bool(user.PostMessageW(hwnd, 0x0010, 0, 0))  # WM_CLOSE, never kill a browser
+            return not found
         found = True
         if activate:
             if user.IsIconic(hwnd):
-                user.ShowWindowAsync(hwnd, 9)  # SW_RESTORE
-            # Windows may deny focus. A matching window still counts as open.
+                user.ShowWindowAsync(hwnd, 9)
             user.SetForegroundWindow(hwnd)
         return False
 
-    user.EnumWindows(visit, 0)
+    hr = ctypes.windll.ole32.CoInitializeEx(None, 2)
+    try:
+        user.EnumWindows(visit, 0)
+    finally:
+        if hr >= 0:
+            ctypes.windll.ole32.CoUninitialize()
     return found
 
 
 def _activate_existing(port: int, data_dir: Path) -> None:
     url = f"http://127.0.0.1:{port}/"
-    record = read_instance_marker(data_dir) if os.name == "nt" else None
+    record = read_instance_marker(data_dir) if sys.platform in ("win32", "darwin") else None
     if not record or record.get("port") != port or not record.get("activate_token"):
         open_app_window(url)  # Older launchers, server.py and other platforms.
         return
@@ -476,7 +527,8 @@ def open_app_window(url: str, *, browser_finder=None) -> str:
             return "app_window"
         except OSError:
             pass
-    webbrowser.open(url)
+    # A fallback tab must keep normal browser link handling.
+    webbrowser.open(re.sub(r"/ft[0-9a-f]{10}$", "/", url))
     return "default_browser"
 
 
@@ -596,10 +648,11 @@ class DesktopSupervisor:
         self.server.on_shutdown_request = self.shutdown
         self._window_lock = threading.Lock()
         self._opening_until = 0.0
-        if os.name == "nt":
+        self._app_started = False
+        if sys.platform in ("win32", "darwin"):
             self.server.activate_token = secrets.token_hex(32)
             self.server.on_activate_request = self.open_window
-            self.server.window_id = secrets.token_hex(6)
+            self.server.window_id = secrets.token_hex(5)
         self.marker: Path | None = None
         self.tray_icon = None
         self._stop_lock = threading.Lock()
@@ -612,17 +665,18 @@ class DesktopSupervisor:
 
     def open_window(self) -> str:
         if os.name != "nt":
-            return open_app_window(self.url)
+            return open_app_window(self.url + ("ft" + self.server.window_id if sys.platform == "darwin" else ""))
         with self._window_lock:
             if self._stopped.is_set():
                 return "stopped"
-            marker = f"[FT-{self.server.window_id}]"
+            marker = self.server.window_id
             if _win32_app_window(marker, activate=True):
                 self._opening_until = 0
                 return "existing"
             if time.monotonic() < self._opening_until:
                 return "opening"
-            mode = open_app_window(self.url + "?desktop=" + self.server.window_id)
+            mode = open_app_window(self.url + "ft" + marker)
+            self._app_started = mode == "app_window"
             # Popen may return long before Chromium creates an HWND, or exit
             # immediately after forwarding the URL to a different process.
             self._opening_until = time.monotonic() + (20 if mode == "app_window" else 2)
@@ -639,6 +693,19 @@ class DesktopSupervisor:
                 if _win32_app_window(marker, activate=False):
                     self._opening_until = 0
                     return
+
+    def _close_app_window(self) -> None:
+        with self._window_lock:
+            if not self._app_started:
+                return
+            # Keep HTTP alive briefly for a launch racing with tray exit.
+            deadline = min(self._opening_until, time.monotonic() + 5)
+            self._opening_until = 0
+            self._app_started = False
+            while not _win32_app_window(self.server.window_id, close=True):
+                if time.monotonic() >= deadline:
+                    return
+                time.sleep(0.1)
 
     def _serve(self) -> None:
         try:
@@ -662,7 +729,7 @@ class DesktopSupervisor:
                     _log(self.sink, f"可选 Cobalt 侧车未就绪（{exc}），已自动跳过。")
 
         if enable_douyin:
-            if not (workspace / "tools/douyin-api/.venv").is_dir() or not (workspace / "tools/douyin-api/src").is_dir():
+            if not DouyinAPI.installed(workspace):
                 self.server.resolver.douyin_state = self.server.downloads.douyin_state = "missing"
                 _log(self.sink, "可选抖音解析侧车未安装，已跳过（其余 10 个平台正常可用）。")
             else:
@@ -694,8 +761,14 @@ class DesktopSupervisor:
                     icon.stop()
                 except Exception:
                     pass
+            if os.name == "nt":
+                try:
+                    self._close_app_window()
+                except OSError:
+                    _log(self.sink, "未能确认应用窗口，已保留浏览器窗口。")
             try:
-                self.server.shutdown()
+                if self._server_thread.is_alive():
+                    self.server.shutdown()
             except Exception:
                 pass
             try:
@@ -734,6 +807,7 @@ class DesktopSupervisor:
                 _log(self.sink, f"系统托盘模块不可用（{type(exc).__name__}），已降级为后台常驻模式。")
 
         if pystray_mod is not None and tray_image is not None:
+            extra = mac_app.menu_items(pystray_mod, self) if mac_app.is_bundle(WORKSPACE) else ()
             menu = pystray_mod.Menu(
                 pystray_mod.MenuItem(
                     "打开主界面",
@@ -744,6 +818,7 @@ class DesktopSupervisor:
                     "打开数据与日志目录",
                     lambda _icon, _item: open_local_folder(self.data_dir),
                 ),
+                *extra,
                 pystray_mod.Menu.SEPARATOR,
                 pystray_mod.MenuItem(
                     "退出帧迹",
@@ -895,6 +970,13 @@ def main(argv: list[str] | None = None) -> int:
             except (OSError, ValueError):
                 pass
 
+    pdf_log = logging.getLogger("frametrace.export_report")
+    previous = pdf_log.level, pdf_log.propagate
+    handler = logging.StreamHandler(sink)
+    handler.setFormatter(logging.Formatter("[%(asctime)s] %(message)s"))
+    pdf_log.setLevel(logging.INFO)
+    pdf_log.propagate = False
+    pdf_log.addHandler(handler)
     try:
         supervisor.start_sidecars(
             enable_cobalt=not args.no_cobalt,
@@ -910,6 +992,9 @@ def main(argv: list[str] | None = None) -> int:
         pass
     finally:
         supervisor.shutdown()
+        pdf_log.removeHandler(handler)
+        pdf_log.setLevel(previous[0])
+        pdf_log.propagate = previous[1]
     return 0
 
 

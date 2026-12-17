@@ -1,15 +1,6 @@
-"""Strict-allowlist release assembler for FrameTrace v1.1.5 (Windows Setup Wizard + macOS portable ZIP).
+"""FrameTrace release entry. Build Windows Setup on Windows and the app/DMG on macOS.
 
-Guarantees:
-- Copies ONLY explicitly allowlisted source, verified `frontend/dist`, standalone tools, bundled
-  Windows Cobalt sidecar (`runtime/node/node.exe` + hoisted junction-free `tools/cobalt`), and a clean
-  relocatable Python runtime (`tkinter`, `sqlite3`, `venv`, `ensurepip`, `markdown`, `pystray`, `Pillow`,
-  with `runtime/python/Scripts` stripped so zero build-host paths leak into wrapper `.exe` launchers).
-- Strictly excludes personal `data/`, `snapshots/`, `_待删除_*`, `frontend/.dist-*`, `react-ui/node_modules`,
-  `tests/`, `__pycache__`, and host-bound `.venv` (`pyvenv.cfg`).
-- Compiles `release/FrameTrace-Setup-<version>.exe` via Inno Setup 6 (`ISCC.exe`) and packages
-  `release/FrameTrace-macOS-<version>.zip` with Unix LF + `0755` executable permissions on `.command` launchers,
-  preserving prior release artifacts in `release/`.
+The old script ZIP is available only as an explicit compatibility export.
 """
 from __future__ import annotations
 
@@ -63,6 +54,7 @@ FORBIDDEN_ANYWHERE_DIRS = frozenset({
 
 FORBIDDEN_FILE_NAMES = frozenset({
     "pyvenv.cfg",
+    "douyin_login.py",
     "ai_providers.json",
     "douyin_cookie.txt",
     "settings.json",
@@ -100,8 +92,8 @@ NODE_LICENSE_SHA256 = {
 }
 
 
-def verify_node_license(node_dir: Path) -> None:
-    version = subprocess.check_output([str(node_dir / "node.exe"), "--version"], text=True, timeout=10).strip()
+def verify_node_license(node_dir: Path, executable: str = "node.exe") -> None:
+    version = subprocess.check_output([str(node_dir / executable), "--version"], text=True, timeout=10).strip()
     license_file = node_dir / "LICENSE"
     if (version not in NODE_LICENSE_SHA256 or not license_file.is_file()
             or hashlib.sha256(license_file.read_bytes().replace(b"\r\n", b"\n")).hexdigest() != NODE_LICENSE_SHA256[version]):
@@ -147,6 +139,7 @@ def verify_clean_stage(stage_dir: Path, *, allow_cobalt_node_modules: bool = Fal
             ) or rel_posix in ("tools/cobalt/.git", "tools/cobalt/.git/logs")
             if (
                 (is_top and d in FORBIDDEN_TOP_LEVEL_DIRS)
+                or rel_posix.lower() == "tools/douyin-api/browser"
                 or (d in FORBIDDEN_ANYWHERE_DIRS and not is_allowed_cobalt_nm)
                 or d.startswith("_待删除_")
                 or d.startswith("待删除_")
@@ -197,7 +190,7 @@ def _copy_lf_file(src: Path, dst: Path) -> None:
     dst.write_bytes(raw)
 
 
-def stage_common_app_files(workspace: Path, stage_dir: Path) -> None:
+def stage_common_app_files(workspace: Path, stage_dir: Path, *, windows_guest: bool = False, cobalt_source: Path | None = None) -> None:
     """Copy strictly allowlisted cross-platform FrameTrace application files."""
     if not _verified_react_build(workspace / "frontend"):
         raise RuntimeError("Workspace frontend/dist is not a verified React build; aborting release.")
@@ -221,7 +214,8 @@ def stage_common_app_files(workspace: Path, stage_dir: Path) -> None:
     ft_dst = stage_dir / "frametrace"
     ft_dst.mkdir(parents=True, exist_ok=True)
     for py_file in sorted((workspace / "frametrace").glob("*.py")):
-        shutil.copy2(py_file, ft_dst / py_file.name)
+        if py_file.name.lower() != "douyin_login.py":
+            shutil.copy2(py_file, ft_dst / py_file.name)
 
     # Frontend: legacy fallback assets + verified dist manifest entries ONLY
     fe_src = workspace / "frontend"
@@ -275,14 +269,14 @@ def stage_common_app_files(workspace: Path, stage_dir: Path) -> None:
     for script_name in ("setup_ytdlp.py", "setup_local_ai.py"):
         shutil.copy2(workspace / "scripts" / script_name, scripts_dst / script_name)
 
-    # Tools README + optional Douyin pure source (strictly NO .venv, NO .git, NO web/docker)
+    # Only DTK metadata and src. Never copy the sibling browser/ or developer .venv.
     tools_dst = stage_dir / "tools"
     tools_dst.mkdir(parents=True, exist_ok=True)
     if (workspace / "tools/README.md").is_file():
         shutil.copy2(workspace / "tools/README.md", tools_dst / "README.md")
 
     dy_src = workspace / "tools/douyin-api"
-    if (dy_src / "pyproject.toml").is_file() and (dy_src / "src").is_dir():
+    if not windows_guest and (dy_src / "pyproject.toml").is_file() and (dy_src / "src").is_dir():
         dy_dst = tools_dst / "douyin-api"
         dy_dst.mkdir(parents=True, exist_ok=True)
         for meta_name in ("pyproject.toml", "LICENSE", "NOTICE"):
@@ -294,8 +288,8 @@ def stage_common_app_files(workspace: Path, stage_dir: Path) -> None:
             ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", "*.log"),
         )
 
-    # Cobalt 11.7.1 pure source (AGPL-3.0); node_modules is added only by stage_windows_cobalt_runtime
-    cb_src = workspace / "tools/cobalt"
+    # Unmodified Cobalt source. Native dependencies are added for the target host only.
+    cb_src = cobalt_source or workspace / "tools/cobalt"
     if (cb_src / "api/src/cobalt.js").is_file():
         cb_dst = tools_dst / "cobalt"
         cb_dst.mkdir(parents=True, exist_ok=True)
@@ -504,7 +498,11 @@ def stage_windows_cobalt_runtime(workspace: Path, stage_dir: Path) -> None:
     shutil.copyfile(workspace / "installer/node-v24.16.0-LICENSE", node_dst_dir / "LICENSE")
     verify_node_license(node_dst_dir)
 
-    cb_src = workspace / "tools/cobalt"
+    materialize_cobalt(workspace / "tools/cobalt", stage_dir)
+    verify_cobalt(stage_dir)
+
+
+def materialize_cobalt(cb_src: Path, stage_dir: Path) -> None:
     api_nm = cb_src / "api/node_modules"
     if not api_nm.is_dir():
         raise FileNotFoundError("Missing tools/cobalt/api/node_modules; run pnpm install in tools/cobalt first.")
@@ -547,7 +545,8 @@ def stage_windows_cobalt_runtime(workspace: Path, stage_dir: Path) -> None:
                 nested_dst = dst_pkg / "node_modules" / dep_name
                 queue.append((dep_name, dep_target, nested_dst))
 
-    # Smoke-test staged runtime/node/node.exe + staged tools/cobalt + staged tools/ffmpeg.exe on loopback
+
+def verify_cobalt(stage_dir: Path) -> None:
     client = Cobalt.start(stage_dir)
     try:
         info = client.api().get("cobalt", {})
@@ -560,12 +559,9 @@ def stage_windows_cobalt_runtime(workspace: Path, stage_dir: Path) -> None:
 def stage_windows_release(workspace: Path, stage_dir: Path, *, python_base: Path) -> dict:
     if stage_dir.exists():
         shutil.rmtree(stage_dir)
-    stage_common_app_files(workspace, stage_dir)
+    stage_common_app_files(workspace, stage_dir, windows_guest=True)
 
-    # Compile fresh FrameTrace.exe directly into workspace & copy to stage_dir
-    _, compiled_exe = build_launcher(workspace / "FrameTrace.exe", workspace / "assets/frametrace.ico")
-    shutil.copy2(compiled_exe, stage_dir / "FrameTrace.exe")
-    shutil.copy2(workspace / "assets/frametrace.ico", stage_dir / "assets/frametrace.ico")
+    build_launcher(stage_dir / "FrameTrace.exe", stage_dir / "assets/frametrace.ico")
 
     for cmd_file in ("start-frametrace.cmd", "setup-local-ai.cmd", "setup-yt-dlp.cmd"):
         shutil.copy2(workspace / cmd_file, stage_dir / cmd_file)
@@ -591,6 +587,8 @@ def stage_windows_release(workspace: Path, stage_dir: Path, *, python_base: Path
 
     stage_windows_cobalt_runtime(workspace, stage_dir)
     stage_windows_python_runtime(python_base, stage_dir / "runtime/python")
+    from scripts.build_douyin import stage_guest
+    stage_guest(stage_dir)
     _strip_pycache(stage_dir)
     return verify_clean_stage(stage_dir, allow_cobalt_node_modules=True)
 
@@ -693,7 +691,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Build clean FrameTrace Windows installer & macOS release.")
     parser.add_argument("--out-dir", type=str, default=str(ROOT / "release"), help="Release output directory")
     parser.add_argument("--python-base", type=str, default=None, help="Base Windows Python dir for runtime bundling")
-    parser.add_argument("--skip-installer", action="store_true", help="Assemble & audit stage dirs without running ISCC")
+    parser.add_argument("--skip-installer", action="store_true", help="Build app only on macOS or skip ISCC on Windows")
+    parser.add_argument("--mac-inputs", type=Path, help="Verified macOS runtime inputs and SHA256SUMS")
+    parser.add_argument("--mac-identity", help="Developer ID Application identity (default: local ad hoc)")
+    parser.add_argument("--notary-profile", help="Explicitly submit signed DMG via notarytool keychain profile")
+    parser.add_argument("--legacy-mac-zip", action="store_true", help="Export the historical script ZIP only")
     args = parser.parse_args(argv)
 
     release_dir = Path(args.out_dir).resolve()
@@ -701,13 +703,25 @@ def main(argv: list[str] | None = None) -> int:
     mac_stage = release_dir / "stage" / f"FrameTrace-macos-{__version__}"
     mac_zip = release_dir / f"FrameTrace-macOS-{__version__}.zip"
 
-    print(f"[1/3] Assembling lightweight macOS distribution ({mac_zip.name})...")
-    mac_info = stage_macos_release(ROOT, mac_stage, mac_zip)
-    print(f"      macOS clean audit PASS ({mac_info['files']} files, ZIP {mac_info['zip_bytes'] / 1e6:.2f} MB)")
+    mac_info: dict = {}
+    if args.legacy_mac_zip:
+        if args.mac_inputs or args.mac_identity or args.notary_profile:
+            parser.error("Cannot combine legacy ZIP and native app options")
+        if mac_zip.exists() or mac_stage.exists():
+            parser.error("Legacy output exists. Select a fresh --out-dir.")
+        mac_info = stage_macos_release(ROOT, mac_stage, mac_zip)
+    elif sys.platform == "darwin" or args.mac_inputs or args.mac_identity or args.notary_profile:
+        if sys.platform != "darwin" or not args.mac_inputs:
+            parser.error("Native FrameTrace.app requires macOS and --mac-inputs")
+        from scripts.build_macos import build
+        mac_info = build(ROOT, release_dir, args.mac_inputs.resolve(), identity=args.mac_identity,
+                         profile=args.notary_profile, app_only=args.skip_installer)
+    elif os.name != "nt":
+        parser.error("Build on Windows or macOS")
 
     win_info: dict = {}
     installer_info: dict = {}
-    if os.name == "nt":
+    if os.name == "nt" and not args.legacy_mac_zip:
         py_base = find_preferred_windows_python_base(args.python_base)
         print(f"[2/3] Assembling self-contained Windows release (Python base: {py_base})...")
         win_info = stage_windows_release(ROOT, win_stage, python_base=py_base)
@@ -727,7 +741,8 @@ def main(argv: list[str] | None = None) -> int:
         "windows_stage": win_info,
         "windows_installer": installer_info,
     }
-    manifest_path = release_dir / f"release-manifest-{__version__}.json"
+    prefix = "legacy-macos-" if args.legacy_mac_zip else "macos-" if mac_info else ""
+    manifest_path = release_dir / f"{prefix}release-manifest-{__version__}.json"
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(f"Release manifest written: {manifest_path}")
     return 0

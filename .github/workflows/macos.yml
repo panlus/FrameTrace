@@ -1,0 +1,56 @@
+name: FrameTrace macOS preview
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  mac:
+    name: Build and verify ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.16.0'
+          package-manager-cache: false
+      - name: Check host and build frontend from lockfile
+        run: |
+          test "$(uname -m)" = "${{ matrix.arch }}"
+          sw_vers
+          npm --prefix react-ui ci --no-audit --no-fund
+          npm --prefix react-ui run build
+          npm --prefix react-ui run verify-build
+          echo "VERSION=$(python -B -c 'from frametrace import __version__;print(__version__)')" >> "$GITHUB_ENV"
+      - name: Verify pinned inputs
+        run: python -B scripts/mac_inputs.py "$RUNNER_TEMP/inputs"
+      - name: Build ad hoc signed app and DMG
+        run: python -B -u scripts/build_release.py --mac-inputs "$RUNNER_TEMP/inputs" --out-dir "$RUNNER_TEMP/output"
+      - name: Mount, copy, eject and launch with isolated HOME and system PATH
+        run: |
+          python -B -u scripts/verify_macos.py "$RUNNER_TEMP/output/FrameTrace.dmg" "$VERSION"
+          mkdir verified
+          cd verified
+          image="FrameTrace-macOS-$VERSION-${{ matrix.arch }}.dmg"
+          mv "$RUNNER_TEMP/output/FrameTrace.dmg" "$image"
+          shasum -a 256 "$image" | tee "$image.sha256"
+          shasum -a 256 -c "$image.sha256"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: FrameTrace-macOS-${{ env.VERSION }}-${{ matrix.arch }}
+          path: verified/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

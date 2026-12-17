@@ -34,9 +34,14 @@ export function useUpdates() {
       const result: UpdateState = await response.json();
       setState(result);
       setOpen(body.action === 'check' && result.status === 'available');
-      if (body.action === 'check') setMessage(messages[result.status]);
+      if (body.action === 'check') {
+        setMessage(messages[result.status]);
+        return messages[result.status];
+      }
     } catch {
-      setMessage('无法读写更新设置，请检查本地服务和数据目录。');
+      const error = '无法读写更新设置，请检查本地服务和数据目录。';
+      setMessage(error);
+      if (body.action === 'check') return error;
     } finally {
       setBusy(null);
     }

@@ -20,6 +20,10 @@ class CompatibilityError(ToolError):
     pass
 
 
+class CobaltImage(ToolError):
+    """The validated tunnel returned an image, possibly a Reel cover."""
+
+
 class CobaltFetchError(ToolError):
     """The local API was unavailable or its extractor failed to fetch the post."""
 
@@ -104,7 +108,8 @@ class Cobalt:
         if ffmpeg:
             env["FFMPEG_BIN"] = str(ffmpeg)
         node_bin = find_node(root) or "node"
-        proc = subprocess.Popen([node_bin, "src/cobalt.js"], cwd=api, env=env,
+        flags = ["--no-node-snapshot"] if (root / "runtime/node/bin/node").is_file() and os.name == "posix" else []
+        proc = subprocess.Popen([node_bin, *flags, "src/cobalt.js"], cwd=api, env=env,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         client = cls(proc, port)
@@ -120,7 +125,7 @@ class Cobalt:
                     if info.get("version") == "11.7.1" and info.get("url", "").rstrip("/") == client.origin:
                         if os.name == "nt":
                             # Verify that this exact child owns the listener on Windows.
-                            rows = subprocess.check_output(["netstat", "-ano", "-p", "tcp"], timeout=5).splitlines()
+                            rows = subprocess.check_output(["netstat", "-ano", "-p", "tcp"], timeout=5, creationflags=subprocess.CREATE_NO_WINDOW).splitlines()
                             if any(len(cols := row.split()) == 5 and cols[1] == f"127.0.0.1:{port}".encode()
                                    and cols[-1] == str(proc.pid).encode() for row in rows):
                                 return client
@@ -142,7 +147,7 @@ class Cobalt:
             code = detail.get("code") if isinstance(detail, dict) else None
             code = code if isinstance(code, str) and re.fullmatch(r"error\.[a-z0-9_.]{1,90}", code) else "error"
             if code == "error.api.fetch.empty":
-                raise ToolError("帖子中未找到可下载的视频（error.api.fetch.empty）。")
+                raise ToolError("帖子中未找到可下载的视频（error.api.fetch.empty）。", "no_video")
             if code in {"error.api.service.unsupported", "error.api.link.unsupported"}:
                 raise CompatibilityError(code)
             if code in {"error.api.fetch.critical", "error.api.fetch.fail"}:
@@ -155,10 +160,6 @@ class Cobalt:
         if always_proxy and status != "tunnel":
             raise ToolError("Cobalt 未返回请求的受管隧道。")
         location = doc.get("url")
-        suffix = Path(str(doc.get("filename", ""))).suffix.lower()
-        if suffix not in {".mp4", ".webm", ".mkv", ".mov"}:
-            raise ToolError("此项目不是支持的视频文件。")
-        path = target / ("media" + suffix)
         try:
             for hop in range(4):
                 tick(0, None)
@@ -183,6 +184,21 @@ class Cobalt:
                         continue
                     if res.status != 200:
                         raise ToolError(f"Cobalt 媒体 HTTP {res.status}")
+                    disposition = Message()
+                    disposition["Content-Disposition"] = res.getheader("Content-Disposition") or ""
+                    names = (doc.get("filename"), disposition.get_filename())
+                    mime = (res.getheader("Content-Type") or "").partition(";")[0].strip().lower()
+                    if mime.startswith("image/"):
+                        raise CobaltImage("此帖返回的是图片，没有视频。", "no_video")
+                    if mime.startswith("audio/"):
+                        raise ToolError("此帖返回的是图片或音频，没有视频。", "no_video")
+                    # Only a staging name. The manager checks the container and both
+                    # streams with FFprobe before anything is published.
+                    hints = {"video/mp4": ".mp4", "video/webm": ".webm",
+                             "video/x-matroska": ".mkv", "video/quicktime": ".mov"}
+                    suffixes = (Path(n).suffix.lower() for n in reversed(names) if isinstance(n, str))
+                    suffix = hints.get(mime) or next((s for s in suffixes if s in hints.values()), ".mp4")
+                    path = target / ("media" + suffix)
                     total = int(res.getheader("Content-Length")) if res.getheader("Content-Length") else None
                     if total is not None and not 0 < total <= limit:
                         raise ToolError("媒体大小超出范围。")
@@ -197,9 +213,7 @@ class Cobalt:
                     if not size or total is not None and size != total:
                         raise ToolError("媒体传输不完整。")
                     if filenames is not None and status == "tunnel":
-                        disposition = Message()
-                        disposition["Content-Disposition"] = res.getheader("Content-Disposition") or ""
-                        filenames.extend((doc.get("filename"), disposition.get_filename()))
+                        filenames.extend(names)
                     return path
                 finally:
                     conn.close()

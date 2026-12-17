@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { Compass, Library, NotebookText, Settings2, Activity, Circle, Search, Sparkles } from 'lucide-react';
+import { Compass, Library, NotebookText, Settings2, Activity, Circle, RefreshCw, Search, Sparkles } from 'lucide-react';
 import ShapeGrid from '../vendor/react-bits/ShapeGrid/ShapeGrid';
 import { AnimatePresence, motion, MotionConfig } from 'motion/react';
-import { ApiError, api, errorMessage, isAbort } from '../api';
+import { ApiError, api, errorMessage, isAbort, safeExternalUrl } from '../api';
 import { useDownloadTasks, useRoute } from '../hooks';
 import { CleanDownloadDock } from './CleanDownloadDock';
 import { CleanAnalysisDock } from './CleanAnalysisDock';
@@ -119,6 +119,22 @@ export function CleanApp() {
   }, []);
   const beamPaletteCtx = useMemo(() => ({ palette: beamPalette, setPalette: setBeamPalette }), [beamPalette, setBeamPalette]);
   const [guide, setGuide] = useState<GuideRequest | null>(null);
+  const [manualSource, setManualSource] = useState<string>();
+  function openOriginal(event: React.MouseEvent) {
+    if (!event.isTrusted || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey
+        || event.shiftKey || event.altKey || !(event.target instanceof Element)) return;
+    const link = event.target.closest<HTMLAnchorElement>('a[data-ft-original][href]');
+    if (!link) return;
+    const desktop = document.querySelector<HTMLMetaElement>('meta[name="frametrace-desktop"]')?.content;
+    const url = safeExternalUrl(link.href);
+    if (!desktop || !url || link.origin === location.origin) return;
+    event.preventDefault();
+    void fetch('/api/system/open-source', {
+      method: 'POST', redirect: 'error',
+      headers: { 'Content-Type': 'application/json', 'X-FrameTrace-Desktop': desktop },
+      body: JSON.stringify({ url }),
+    }).then(response => { if (!response.ok) setManualSource(url); }, () => setManualSource(url));
+  }
   const [retryUrl, setRetryUrl] = useState<string | null>(null);
   const [analyzeBookmark, setAnalyzeBookmark] = useState<Bookmark | null>(null);
   const [pipelineTasks, setPipelineTasks] = useState<PipelineTask[]>([]);
@@ -273,7 +289,9 @@ export function CleanApp() {
   const actions: CardActions = {
     platformHelp: guide => {
       setShowTasks(false);
-      setGuide(guide);
+      const saved = guide.source === 'douyin' && bookmarks.find(item => item.url === guide.url);
+      setGuide(saved && !saved.downloaded && !saved.download && !saved.missing_download
+        ? { ...guide, relink: () => actions.relinkDownload?.(saved) } : guide);
     },
     retryDownload: item => {
       if (item.url.startsWith('https://vimeo.com/') || item.url.startsWith('https://www.bilibili.com/video/')) {
@@ -287,7 +305,7 @@ export function CleanApp() {
       catch (reason) {
         const source = guideSource(item.url);
         if (source && reason instanceof ApiError) {
-          actions.platformHelp?.({ source, code: reason.code, operation: '下载', retry: () => actions.retryDownload(item) });
+          actions.platformHelp?.({ source, url: item.url, code: reason.code, operation: '下载', retry: () => actions.retryDownload(item) });
         }
         notify(errorMessage(reason), 'error');
       } finally { pending.current.delete(item.url); }
@@ -318,7 +336,7 @@ export function CleanApp() {
         const res = await api.relinkDownload(Number(item.id), picked.path);
         replaceItem(res.item);
         downloads.refresh();
-        notify('已重新关联本地视频文件。', 'success');
+        notify('已关联本地视频文件。', 'success');
       } catch (reason) {
         notify(errorMessage(reason), 'error');
       } finally {
@@ -337,7 +355,7 @@ export function CleanApp() {
   }, []);
   return <MotionConfig reducedMotion={reduceMotion ? 'always' : 'user'} skipAnimations={reduceMotion || hidden}>
     <BeamPaletteContext.Provider value={beamPaletteCtx}>
-    <DialogNoticeHost.Provider value={setNoticeHost}><div className="clean-shell" data-reduce-motion={reduceMotion || hidden}>
+    <DialogNoticeHost.Provider value={setNoticeHost}><div className="clean-shell" onClick={openOriginal} data-reduce-motion={reduceMotion || hidden}>
       {settings?.settings.glow_enabled && <div ref={readGridColor} className="clean-shape-grid" aria-hidden="true">
         {gridHighlight && <ShapeGrid shape="square" cellSize={28} lineWidth={1} lineColor="#242426" opacity={0.32}
           direction="diagonal" speed={0.08} fade={0} rainbow={false} tiltX={0} tiltY={0}
@@ -387,6 +405,17 @@ export function CleanApp() {
         </div>
         <div className="clean-rail-footer">
           <BeamHover inline={false} radius={8}>
+            <Button type="button" variant="outline" size="sm" className="h-8 w-full justify-start text-xs text-muted-foreground max-md:px-2"
+              disabled={Boolean(updates.busy)} aria-label="检查更新" title="检查更新"
+              onClick={async () => {
+                const message = await updates.run({ action: 'check' });
+                if (message) notify(message, 'info');
+              }}>
+              <RefreshCw aria-hidden="true" className="size-3.5" />
+              <span className="max-md:sr-only">{updates.busy === 'check' ? '正在检查…' : '检查更新'}</span>
+            </Button>
+          </BeamHover>
+          <BeamHover inline={false} radius={8}>
             <button type="button" className="clean-beam-toggle" data-palette={beamPalette}
               title="点击切换卡片悬停流光边配色（彩虹流光 / 冰青冷光）"
               aria-label={`卡片流光边配色：${beamPalette === 'colorful' ? '彩虹流光' : '冰青冷光'}，点击切换`}
@@ -419,7 +448,7 @@ export function CleanApp() {
         </header>}
         {/* Library remains alive across navigation as well as filter changes. */}
         <div hidden={view !== 'library'}><CleanLibrary ref={library} replaceItem={replaceItem} items={bookmarks} folders={folders} tags={tags} tasks={downloads.tasks} actions={actions} changed={changed} onOpenReport={id => navigate('reports', id)} notify={notify} loading={loading} error={error} /></div>
-        <div hidden={view !== 'discover'}><CleanDiscover keywordTool={health?.capabilities.yt_dlp} active={view === 'discover'} openBookmark={item => {
+        <div hidden={view !== 'discover'}><CleanDiscover active={view === 'discover'} openBookmark={item => {
           focusNav.current = true; navigate('library'); library.current?.openBookmark(item);
         }} onNavigate={target => { focusNav.current = true; navigate(target); }} onOpenReport={id => navigate('reports', id)} onOpenSearch={() => setSearchOpen(true)} reportsRevision={reportsRevision} bookmarks={bookmarks} folders={folders} tasks={downloads.tasks} actions={actions} replaceItem={replaceItem} notify={notify} /></div>
         {view === 'reports' && <CleanReports bookmarks={bookmarks} folders={folders} selected={report} onSelect={id => { setReportFocus(null); navigate('reports', id); }} onAnalyze={bookmark => setAnalyzeBookmark(bookmark)} onLocateBookmark={locateBookmark} onAdoptTag={adoptReportTag} onReportsChanged={changed} notify={notify} revision={reportsRevision} focusTarget={reportFocus} onConsumeFocus={() => setReportFocus(null)} exportPdfSupported={health?.capabilities.export_pdf !== false} />}
@@ -444,6 +473,9 @@ export function CleanApp() {
         </div>
       </CleanDialog>}</AnimatePresence>
       {guide && <PlatformGuide request={guide} health={health} close={() => setGuide(null)} />}
+      {manualSource && <CleanDialog title="未能打开系统默认浏览器" compact onClose={() => setManualSource(undefined)}>
+        <Button asChild variant="outline"><a href={manualSource} target="_blank" rel="noopener noreferrer">在当前浏览器打开原链接 ↗</a></Button>
+      </CleanDialog>}
       {retryUrl && <RetryDownloadDialog key={retryUrl} url={retryUrl} download={actions.download} close={() => setRetryUrl(null)} />}
       <AnimatePresence initial={false}>{searchOpen && <CleanSearchDialog
         onClose={() => setSearchOpen(false)}

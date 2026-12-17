@@ -45,7 +45,7 @@ def release_link(tag, asset=False):
     if asset and sys.platform == "win32":
         return f"{root}/download/{tag}/FrameTrace-Setup-{version}.exe"
     if asset and sys.platform == "darwin":
-        return f"{root}/download/{tag}/FrameTrace-macOS-{version}.zip"
+        return f"{root}/download/{tag}/FrameTrace.dmg"
     return f"{root}/tag/{tag}"
 
 

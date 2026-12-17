@@ -117,6 +117,4 @@ UninstallProgram=卸载 %1
 LaunchProgram=立即启动 %1
 LocalAISection=可选本地 AI 与扩展组件（需联网下载，也可在安装后随时运行 setup-local-ai.cmd）：
 InitLocalAITask=就地初始化本地 AI 镜头切分与 Whisper 语音转录环境（自动识别 NVIDIA GPU / CPU）
-InitDouyinTask=初始化可选抖音视频解析组件环境（tools\douyin-api）
 RunningInitLocalAI=正在就地初始化本地 AI 镜头切分与语音转录环境（自动识别 GPU / CPU）...
-RunningInitDouyin=正在初始化可选抖音视频解析环境...

@@ -1,4 +1,4 @@
-# FrameTrace 1.1.5 · 从源码运行与打包
+# FrameTrace 1.1.6 · 从源码运行与打包
 
 以下命令从仓库根目录执行。源码不包含 node_modules、前端 dist、外部工具、个人数据及历史快照。若只想试用，先看[安装说明](../README.md)。开发默认界面、整理收藏和阅读已有报告可从第一节开始。要复建完整发行包，请先准备第二节的外部组件，再执行第三、四节。版本号以 `frametrace/__init__.py` 为准。
 
@@ -33,7 +33,7 @@ bash FrameTrace.command
 
 ## 2. 外部组件 / External tools
 
-Git 忽略了 `tools/` 下的本地运行时。请在全新工作目录中按需准备。复建与 1.1.5 内容一致的发行包时，需安装 Git 并准备两份上游源码，避免安装向导出现选项却缺少对应文件。
+Git 忽略了 `tools/` 下的本地运行时。请在全新工作目录中按需准备。复建与 1.1.6 内容一致的发行包时，Windows 需准备 Cobalt 源码，旧脚本模式另需 DTK 源码。安装版由 scripts/build_douyin.py 校验并安装 DTK 5.2.0，避免安装向导出现选项却缺少对应文件。
 
 ```sh
 git clone https://github.com/imputnet/cobalt.git tools/cobalt
@@ -63,19 +63,19 @@ Windows 发行包使用以下工具。下载后保留原始许可和版本信息
 
 如需验证本地分析，可执行 `& $python -B scripts/setup_local_ai.py`。单独安装抖音组件可加 `--douyin-only`，需要 Python 3.12 或 3.13。准备完成后按需为 `server.py` 添加 `--cobalt` 或 `--douyin-api`。构建安装包不需要下载模型权重或提供个人 API 密钥。
 
-## 3. 验证 / Tests
+## 3. macOS 预览
 
-在独立的源码目录运行，沿用第一节的 PowerShell 变量和已构建的前端。下面的 Python 套件覆盖升级、更新提示、搜索与导出、许可和公共文件暂存。前端命令使用 Node.js 24 的测试名称过滤参数。
+在 Actions → FrameTrace macOS preview → Run workflow 手动触发。两个标准运行器分别原生构建。工作流不发布 Release，不使用签名证书。源码调试用的旧脚本不参与 App 启动。
 
-```powershell
-& $python -B -W error -m unittest tests.test_v113_upgrade tests.test_v114_updates tests.test_device_feedback tests.test_tiktok_xhs_metadata tests.test_m6_search_export tests.test_v111_release_packaging tests.test_v112_audit_fixes -v
-node --test --test-skip-pattern="^(R3 official audit|installed original source remains byte-identical)" tests/clean_ui.mjs tests/build_v08.mjs tests/halo_r3.mjs tests/react_v01015.mjs tests/react_v01016.mjs tests/react_v01017.mjs tests/react_v01018.mjs
-& $python -B -m tests.smoke_v01011
+在 Mac 上按第一节准备前端，使用 Xcode 命令行工具和 Python 3.12，在新目录中准备输入和输出。
+
+```sh
+python3.12 -B scripts/mac_inputs.py mac-inputs
+python3.12 -B scripts/build_release.py --mac-inputs mac-inputs --out-dir mac-out
+python3.12 -B scripts/verify_macos.py mac-out/FrameTrace.dmg 1.1.6
 ```
 
-这是公开源码可运行的定向检查。前端命令排除两项需要历史文件哈希的断言。`halo_environment.mjs` 在加载时读取旧环境记录，还依赖快照，因而不在命令中。部分早期 Python 测试也依赖未分发的源码归档，直接运行全量发现会遇到缺失文件。无需创建占位证据。
-
-如需单独验证 Windows 启动器，可运行 `& $python -B scripts/build_launcher_exe.py`。该脚本使用 .NET Framework 4 的 `csc.exe`，会重建图标及根目录的 `FrameTrace.exe`。
+输入脚本按架构校验 python-build-standalone、Node、ffmpeg-static 和 Cobalt 归档。构建还需访问 PyPI、npm 和 GitHub。核验脚本挂载、复制、推出映像，使用临时用户目录和受限 PATH 启动应用，检查前端、媒体工具、本地服务与退出。预览包仅临时签名，未公证。自动检查不覆盖真实站点、Gatekeeper 和人工体验。
 
 ## 4. 发行包 / Release
 
@@ -86,7 +86,7 @@ Windows 完整打包需要 Inno Setup 6 的 `ISCC.exe`。脚本会从默认位�
 ```powershell
 $base = & $python -c "import sys; print(sys.base_prefix)"
 & $python -B scripts/build_release.py --python-base $base --out-dir release
-Get-FileHash -Algorithm SHA256 -LiteralPath "release/FrameTrace-Setup-1.1.5.exe","release/FrameTrace-macOS-1.1.5.zip"
+Get-FileHash -Algorithm SHA256 -LiteralPath "release/FrameTrace-Setup-1.1.6.exe"
 ```
 
-对照 `release/release-manifest-1.1.5.json` 核对两份文件的字节数和 SHA-256。Windows 使用 `--skip-installer` 可跳过 Inno 编译，仍会准备 Windows 暂存目录。非 Windows 主机只走 macOS ZIP 分支。macOS 包不内置 Windows 的运行时和二进制工具。两份包需要分别在目标系统验证，构建通过本身不代表安装通过。重新构建时如依赖版本变化，请同步核对[第三方声明](../THIRD-PARTY-NOTICES.md)和包内许可。
+核对生成的 release-manifest-1.1.6.json 中 Windows 安装包的字节数和 SHA-256。Windows 构建不产生 Mac 安装包。

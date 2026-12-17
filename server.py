@@ -22,6 +22,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from frametrace import __version__
+from frametrace.mac_app import is_bundle, user_workspace
 from frametrace.updates import UpdateStore
 from frametrace.ai_providers import (
     AIProviderStore,
@@ -49,7 +50,7 @@ from frametrace.native_dialogs import DialogError, pick_directory, pick_media_fi
 from frametrace.pipeline import PipelineError, PipelineManager
 from frametrace.preprocess import PreprocessError, PreprocessManager
 from frametrace.settings import SettingsError, SettingsStore, local_directory, windows_directory
-from frametrace.sources import SOURCES, SourceError
+from frametrace.sources import SOURCES, SourceError, parse_video_url
 from frametrace.storage import LibraryStore
 from frametrace.thumbnails import FakeIPOnly, ThumbnailCache, ThumbnailError, _image_type, browser_thumbnail_url
 from frametrace.tools import Resolver, ToolError, find_yt_dlp
@@ -140,6 +141,24 @@ class APIError(Exception):
         self.status, self.code, self.message = status, code, message
 
 
+def _open_source(url: str) -> None:
+    """Use the system URL handler, never a command shell or a browser profile."""
+    parse_video_url(url)  # Same platform and scheme checks as link-only bookmarks.
+    if (url != url.strip() or re.search(r'["<>]|%(?:00|0a|0d|22)', url, re.I)
+            or not re.fullmatch(r"[A-Za-z0-9.-]+(?::(?:80|443))?", urlsplit(url).netloc)):
+        raise SourceError("原作链接格式无效。")
+    try:
+        if sys.platform == "win32":
+            os.startfile(url)
+        elif sys.platform == "darwin":
+            subprocess.run(["/usr/bin/open", url], check=True, timeout=10, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            raise APIError(501, "open_unsupported", "请直接打开链接。")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise APIError(500, "open_failed", "无法打开系统默认浏览器。") from None
+
+
 def _open_douyin_config(data_dir: Path) -> None:
     """Only a fixed plain text file, never a request-supplied path or contents."""
     if sys.platform not in ("win32", "darwin"):
@@ -175,12 +194,13 @@ class FrameTraceServer(ThreadingHTTPServer):
         self.on_activate_request = None
         self.window_id = ""
         self.static_dir, self.ui = select_static_directory(WORKSPACE, ui)
-        self.settings = SettingsStore(data_dir, WORKSPACE)
-        self.updates = UpdateStore(data_dir, WORKSPACE)
-        self.ai_providers = AIProviderStore(data_dir, WORKSPACE)
+        state = user_workspace(WORKSPACE)
+        self.settings = SettingsStore(data_dir, state)
+        self.updates = UpdateStore(data_dir, state)
+        self.ai_providers = AIProviderStore(data_dir, state)
         default_downloads = checked_path(data_dir / "downloads")
         self.store = LibraryStore(data_dir / "frametrace.db", default_downloads, data_dir / "analysis")
-        self.thumbnails = ThumbnailCache(data_dir, WORKSPACE)
+        self.thumbnails = ThumbnailCache(data_dir, state)
         self.resolver = Resolver(tool_path)
         self.downloads = DownloadManager(default_downloads, tool_path, self.store)
         try:
@@ -189,10 +209,10 @@ class FrameTraceServer(ThreadingHTTPServer):
             self.downloads.set_quality(configured["download_quality"])
         except (SettingsError, ValueError, OSError):
             pass
-        self.preprocess = PreprocessManager(data_dir / "analysis", self.store, WORKSPACE)
-        self.transcribe = TranscribeManager(data_dir, self.store, WORKSPACE)
+        self.preprocess = PreprocessManager(data_dir / "analysis", self.store, state)
+        self.transcribe = TranscribeManager(data_dir, self.store, state)
         self.analyzer = AnalyzeManager(self.store, self.ai_providers)
-        self.pipeline = PipelineManager(data_dir, self.store, self.ai_providers, self.preprocess, self.transcribe, WORKSPACE)
+        self.pipeline = PipelineManager(data_dir, self.store, self.ai_providers, self.preprocess, self.transcribe, state)
         # Never expose an all-interface or configurable host argument.
         super().__init__(("127.0.0.1", port), Handler)
 
@@ -365,6 +385,7 @@ class Handler(BaseHTTPRequestHandler):
         method = "GET" if self.command == "HEAD" else self.command
         if method == "GET" and path == "/api/health":
             available = bool(self.server.resolver.executable)
+            bundled_mac = is_bundle(self.server.workspace)
             cobalt_ready = bool(self.server.downloads.cobalt)
             douyin_ready = bool(self.server.downloads.douyin_api)
             prep_caps = self.server.preprocess.capabilities()
@@ -373,8 +394,9 @@ class Handler(BaseHTTPRequestHandler):
             ai_configured = self.server.ai_providers.has_any()
             has_reports = bool(self.server.store.list_reports())
             self._json({"ok": True, "app": "FrameTrace", "version": __version__, "data_id": self.server.data_id,
-                        "metadata_setup": None if available else "Vimeo 公开视频信息可尝试公开元数据回退，无需 yt-dlp；其他元数据解析在 Windows 可运行项目根目录 setup-yt-dlp.cmd（macOS 可运行 brew install yt-dlp），然后重启 FrameTrace，无需 ffmpeg。公开元数据不代表可以下载。",
-                        "capabilities": {"yt_dlp": available, "metadata_resolution": available, "vimeo_public_metadata": True, "cobalt": cobalt_ready, "douyin_api": douyin_ready,
+                        "metadata_setup": None if available else "请从原 DMG 重新安装完整的 FrameTrace.app。" if bundled_mac else "Vimeo 公开视频信息可尝试公开元数据回退，无需 yt-dlp；其他元数据解析在 Windows 可运行项目根目录 setup-yt-dlp.cmd（macOS 可运行 brew install yt-dlp），然后重启 FrameTrace，无需 ffmpeg。公开元数据不代表可以下载。",
+                        "capabilities": {**({"mac_app": True} if bundled_mac else {}), "yt_dlp": available, "metadata_resolution": available, "vimeo_public_metadata": True, "cobalt": cobalt_ready, "douyin_api": douyin_ready,
+                                         "douyin_guest": getattr(self.server.downloads.douyin_api, "guest", False) is True,
                                          "douyin_state": "started" if douyin_ready else self.server.resolver.douyin_state,
                                          "system": sys.platform, "download": available or cobalt_ready or douyin_ready, "cancel_download": True, "fts5": self.server.store.fts5, "fts5_trigram": self.server.store.fts5_trigram, "global_search": True, "export_markdown": exp_caps["export_markdown"], "export_pdf": exp_caps["export_pdf"], "ffmpeg": prep_caps["ffmpeg"], "scene_detect": prep_caps["scene_detect"], "pyscenedetect": prep_caps["pyscenedetect"], "transnetv2": prep_caps["transnetv2"], "preprocess": prep_caps["preprocess"], "faster_whisper": tr_caps["faster_whisper"], "vocal_separation": tr_caps["vocal_separation"], "transcribe": tr_caps["transcribe"], "ai_providers": True, "ai_providers_configured": ai_configured, "multi_model_reports": True, "analysis": bool(prep_caps["preprocess"] and ai_configured), "folders": True, "tags": True, "persistent_downloads": True, "settings": True, "report_demo": True, "reports": has_reports}})
         elif method == "POST" and path in ("/api/douyin/open-config", "/api/douyin/check"):
@@ -394,6 +416,17 @@ class Handler(BaseHTTPRequestHandler):
                     raise APIError(503, exc.code, str(exc)) from None
                 self._json({"has_field": status.get("has_uifid") is True,
                             "unreadable": status.get("cookie_unreadable") is True})
+        elif method == "POST" and path == "/api/system/open-source":
+            if (not self.server.window_id
+                    or self.headers.get_all("Origin") != ["http://" + self.headers["Host"].lower()]
+                    or self.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin"
+                    or self.headers.get_all("X-FrameTrace-Desktop") != [self.server.window_id]):
+                raise APIError(403, "forbidden", "请从帧迹桌面窗口打开。")
+            body = self._body()
+            if query or set(body) != {"url"}:
+                raise APIError(400, "invalid_input", "请提供单个原作链接。")
+            _open_source(body["url"])
+            self._json({"ok": True})
         elif method == "POST" and path == "/api/system/activate":
             provided = self.headers.get("X-FrameTrace-Activate", "")
             if (not self.server.activate_token or not provided.isascii()
@@ -990,7 +1023,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.server.ui == "legacy" and path.lstrip("/").split("/")[0] == "dist":
             # An incomplete build must not be reachable through the legacy root.
             raise APIError(403, "invalid_path", "React 构建未启用。")
-        if path == "/":
+        desktop = self.server.window_id and path == "/ft" + self.server.window_id
+        if path == "/" or desktop:
             path = "/index.html"
         root = self.server.static_dir.resolve()
         target = (root / path.lstrip("/")).resolve()
@@ -1004,11 +1038,10 @@ class Handler(BaseHTTPRequestHandler):
         if not target.is_file():
             raise APIError(404, "not_found", "页面资源不存在。")
         body = target.read_bytes()
-        # Only the supervisor's app URL gets a per-run window marker. The
-        # normal browser entry, other libraries and verified files stay unchanged.
-        window_id = self.server.window_id
-        if path == "/index.html" and window_id and urlsplit(self.path).query == "desktop=" + window_id:
-            body = body.replace(b"</title>", f" [FT-{window_id}]</title>".encode("ascii"), 1)
+        if desktop:
+            title = (f'<title>FrameTrace 帧迹 v{__version__} · by Panlus Jing</title>'
+                     f'<meta name="frametrace-desktop" content="{self.server.window_id}">').encode("utf-8")
+            body = re.sub(rb"<title>[^<]*</title>", title, body, count=1)
         mime = {".js": "text/javascript", ".css": "text/css", ".html": "text/html", ".svg": "image/svg+xml"}.get(target.suffix.lower()) or mimetypes.guess_type(target.name)[0] or "application/octet-stream"
         if mime.startswith("text/"):
             mime += "; charset=utf-8"
@@ -1020,10 +1053,11 @@ class Handler(BaseHTTPRequestHandler):
 def create_server(port: int = 8765, data_dir: str | Path | None = None, tool_path=AUTO_TOOL, ui: str = "auto") -> FrameTraceServer:
     if isinstance(port, bool) or not isinstance(port, int) or not 0 <= port <= 65535:
         raise ValueError("端口必须为 0–65535 的整数。")
-    data = (Path(data_dir) if data_dir is not None else WORKSPACE / "data").resolve()
-    if not data.is_relative_to(WORKSPACE):
+    state = user_workspace(WORKSPACE)
+    data = (Path(data_dir) if data_dir is not None else state / "data").resolve()
+    if not data.is_relative_to(state) or (state != WORKSPACE and data != state / "data"):
         raise ValueError("数据目录必须位于 FrameTrace 工作区内。")
-    if any(not (data / child).resolve().is_relative_to(WORKSPACE) for child in ("frametrace.db", "downloads", "analysis")):
+    if any(not (data / child).resolve().is_relative_to(state) for child in ("frametrace.db", "downloads", "analysis")):
         raise ValueError("数据库、下载和分析目录不得通过链接指向 FrameTrace 工作区外。")
     if tool_path is AUTO_TOOL:
         tool_path = find_yt_dlp(WORKSPACE)
@@ -1057,7 +1091,7 @@ def main() -> int:
             except (OSError, ToolError) as exc:
                 print(f"提示：可选 Cobalt 组件未能启动（{exc}），已自动跳过。", file=sys.stderr)
     if args.douyin_api:
-        if not (WORKSPACE / "tools/douyin-api/.venv").is_dir() or not (WORKSPACE / "tools/douyin-api/src").is_dir():
+        if not DouyinAPI.installed(WORKSPACE):
             server.resolver.douyin_state = server.downloads.douyin_state = "missing"
             print("提示：未安装可选抖音解析侧车组件（已跳过；其余 10 个平台正常可用）。", flush=True)
         else:
@@ -1065,7 +1099,7 @@ def main() -> int:
                 douyin_client = DouyinAPI.start(WORKSPACE, cookie_file=server.data_dir / "douyin_cookie.txt")
                 server.resolver.douyin_api = douyin_client
                 server.downloads.douyin_api = douyin_client
-                print(f"Douyin API (dtk 5.1.13): {douyin_client.origin}", flush=True)
+                print(f"Douyin API: {douyin_client.origin}", flush=True)
             except (OSError, ToolError) as exc:
                 server.resolver.douyin_state = server.downloads.douyin_state = "failed"
                 print(f"提示：可选抖音解析组件未能启动（{exc}），已自动跳过。", file=sys.stderr)

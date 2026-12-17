@@ -15,13 +15,16 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+MAC_APP = sys.platform == "darwin" and ROOT.parts[-3:] == ("Contents", "Resources", "FrameTrace")
 
+AUDIOREAD = "audioread>=3.0"
 M2_M3_COMMON_PACKAGES = (
-    "scenedetect[opencv-headless]>=0.6.4",
+    "scenedetect-headless>=0.6.4",
     "av>=14.0.0",
     "transnetv2-pytorch>=1.0.4",
     "faster-whisper>=1.1.0",
     "audio-separator>=0.30.0",
+    AUDIOREAD,
 )
 
 
@@ -148,6 +151,7 @@ def build_install_plan(workspace: Path, *, backend: str, include_analysis: bool 
 
 def _check_analysis_components(venv_dir: Path, workspace: Path) -> tuple[bool, list[str]]:
     """Verify shot-detection, ASR, vocal-separation, and worker entrypoints separately."""
+    code_root = ROOT if MAC_APP else workspace
     venv_py = _venv_python_path(venv_dir)
     if not venv_py.is_file():
         return False, ["tools/analysis/.venv"]
@@ -160,6 +164,7 @@ def _check_analysis_components(venv_dir: Path, workspace: Path) -> tuple[bool, l
         "    ('torch', 'PyTorch 深度学习运行时'),\n"
         "    ('transnetv2_pytorch', 'TransNetV2 深度切镜'),\n"
         "    ('faster_whisper', 'Faster-Whisper 语音转录'),\n"
+        "    ('audioread', 'audioread 音频读取'),\n"
         "    ('audio_separator.separator', 'Audio-Separator 人声分离'),\n"
         "    ('onnxruntime', 'ONNX Runtime 推理引擎'),\n"
         "]:\n"
@@ -167,26 +172,30 @@ def _check_analysis_components(venv_dir: Path, workspace: Path) -> tuple[bool, l
         "        module = importlib.import_module(mod)\n"
         "        if mod == 'audio_separator.separator' and not callable(getattr(module, 'Separator', None)):\n"
         "            missing.append(label)\n"
+        "        elif mod == 'audio_separator.separator':\n"
+        "            from frametrace.transcribe_worker import check_vocal_imports\n"
+        "            check_vocal_imports()\n"
         "    except Exception:\n"
         "        missing.append(label)\n"
-        "print(json.dumps({'missing': missing}, ensure_ascii=False))\n"
+        "print(json.dumps({'missing': missing}, ensure_ascii=True))\n"
     )
     try:
         proc = subprocess.run(
-            [str(venv_py), "-B", "-c", check_code],
-            cwd=workspace,
+            [str(venv_py), "-X", "utf8", "-B", "-c", check_code],
+            env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONNOUSERSITE": "1"},
+            cwd=code_root,
             capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=25,
+            timeout=90,
         )
         if proc.returncode != 0:
             return False, ["分析环境自检失败"]
         doc = __import__("json").loads((proc.stdout or "").strip().splitlines()[-1])
         missing = list(doc.get("missing") or [])
         for worker_name in ("scene_worker.py", "transcribe_worker.py"):
-            if not (workspace / "frametrace" / worker_name).is_file():
+            if not (code_root / "frametrace" / worker_name).is_file():
                 missing.append(worker_name)
         return len(missing) == 0, missing
     except Exception:
@@ -233,6 +242,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"基础解释器: {select_base_python(workspace)}")
     print(f"硬件检测 : {hw['label']} -> 采用后端 [{backend}]")
 
+    missing_items = []
     if include_analysis and not args.force and not args.dry_run:
         analysis_venv = workspace / "tools/analysis/.venv"
         healthy, missing_items = _check_analysis_components(analysis_venv, workspace)
@@ -242,6 +252,11 @@ def main(argv: list[str] | None = None) -> int:
         elif analysis_venv.is_dir():
             print(f"检测到 tools/analysis/.venv 缺少组件（{', '.join(missing_items)}），将自动补齐...")
 
+    if include_douyin and (workspace / "tools/douyin-api/guest/httpx/__init__.py").is_file():
+        print("已内置抖音公开作品解析组件。")
+        if args.douyin_only:
+            return 0
+        include_douyin = False
     if include_douyin and not (workspace / "tools/douyin-api/pyproject.toml").is_file():
         print("提示：当前分发包未包含 tools/douyin-api 源码目录，已跳过抖音解析环境初始化。")
         if args.douyin_only:
@@ -259,6 +274,13 @@ def main(argv: list[str] | None = None) -> int:
         include_analysis=include_analysis,
         include_douyin=include_douyin,
     )
+    if "audioread 音频读取" in missing_items:
+        # Missing module files with surviving dist-info otherwise count as already installed.
+        steps.insert(2, {
+            "title": "修复人声分离的 audioread 音频读取组件",
+            "cmd": [str(_venv_python_path(analysis_venv)), "-m", "pip", "install",
+                    "--force-reinstall", "--no-deps", AUDIOREAD],
+        })
     if not steps:
         print("所有请求的环境均已就绪，无需执行额外安装。")
         return 0
@@ -279,6 +301,7 @@ def main(argv: list[str] | None = None) -> int:
 
     env = dict(os.environ)
     env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
     env.pop("PYTHONNOUSERSITE", None)
 
     for idx, step in enumerate(steps, start=1):
@@ -290,7 +313,8 @@ def main(argv: list[str] | None = None) -> int:
             retry = "setup-local-ai.cmd --douyin-only" if args.douyin_only else "setup-local-ai.cmd"
             if os.name != "nt":
                 retry = "./setup-macos.command"
-            print(f"请检查网络连接后，在安装目录运行 {retry} 补装。", file=sys.stderr)
+            print("请检查网络连接后从菜单栏重新安装本地 AI。" if MAC_APP else
+                  f"请检查网络连接后，在安装目录运行 {retry} 补装。", file=sys.stderr)
             if args.pause_on_error:
                 try:
                     input("\n按回车键继续完成安装向导...")
@@ -302,7 +326,8 @@ def main(argv: list[str] | None = None) -> int:
         healthy, missing_after = _check_analysis_components(workspace / "tools/analysis/.venv", workspace)
         if not healthy:
             print(f"\n安装后自检未全部通过，仍缺少：{', '.join(missing_after)}", file=sys.stderr)
-            print("请检查网络后重新运行 setup-local-ai.cmd 补装。", file=sys.stderr)
+            retry = "setup-local-ai.cmd" if os.name == "nt" else "./setup-macos.command（本地 AI 选 y）"
+            print("请从菜单栏重新安装本地 AI。" if MAC_APP else f"请重新运行 {retry} 补装。", file=sys.stderr)
             if args.pause_on_error:
                 try:
                     input("\n按回车键继续完成安装向导...")

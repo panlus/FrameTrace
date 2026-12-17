@@ -53,22 +53,30 @@ class TranscribeError(ToolError):
         super().__init__(message, code)
 
 
+# The separator loads MDXC lazily. Only setup and the worker import the heavy stack.
+_VOCAL_FILES = (
+    "audio_separator/separator/__init__.py",
+    "audio_separator/separator/architectures/mdxc_separator.py",
+    "audio_separator/separator/uvr_lib_v5/roformer/bs_roformer.py",
+    "audioread/__init__.py", "torch/__init__.py", "onnxruntime/__init__.py",
+    "librosa/__init__.py", "rotary_embedding_torch/__init__.py", "ml_collections/__init__.py",
+)
+
+
+def _transcription_tools(python: Path | None, sites: list[Path]) -> tuple[bool, bool]:
+    if not python or not python.is_file() or not Path(__file__).with_name("transcribe_worker.py").is_file():
+        return False, False
+    whisper = any((sp / "faster_whisper").is_dir() for sp in sites)
+    return whisper, whisper and all(any((sp / entry).is_file() for sp in sites) for entry in _VOCAL_FILES)
+
+
 def transcribe_capabilities(workspace: Path | None = None, *, ffmpeg: Path | None = None) -> dict:
     """Fast filesystem-only capability probe (safe for GET /api/health and unit tests)."""
     root = (workspace or Path(__file__).resolve().parents[1]).resolve()
     ffmpeg_path = ffmpeg if ffmpeg is not None else find_ffmpeg(root)
     ffprobe_path = find_ffprobe(ffmpeg_path, root)
     python_exe, site_paths = find_analysis_runtime(root)
-    worker_script = Path(__file__).resolve().with_name("transcribe_worker.py")
-
-    has_fw = False
-    has_sep = False
-    if python_exe and worker_script.is_file():
-        for sp in site_paths:
-            if (sp / "faster_whisper").is_dir():
-                has_fw = True
-            if (sp / "audio_separator/separator/__init__.py").is_file():
-                has_sep = True
+    has_fw, has_sep = _transcription_tools(python_exe, site_paths)
     ffmpeg_ready = bool(ffmpeg_path and ffprobe_path)
     return {
         "ffmpeg": ffmpeg_ready,
@@ -174,6 +182,7 @@ def run_transcribe_worker(media_path: Path, *, workspace: Path,
         PYTHONNOUSERSITE="1",
         PYTHONPATH=os.pathsep.join(str(p) for p in analysis_site_packages),
         PYTHONIOENCODING="utf-8",
+        PYTHONUTF8="1",
         TORCH_HOME=str(cache_root / "torch"),
         XDG_CACHE_HOME=str(cache_root / "xdg"),
         HF_HOME=str(hf_cache),
@@ -363,10 +372,7 @@ class TranscribeManager:
             ffmpeg_path = self.ffmpeg or find_ffmpeg(self.workspace)
             ffprobe_path = find_ffprobe(ffmpeg_path, self.workspace)
             ffmpeg_ready = bool(ffmpeg_path and ffprobe_path)
-            worker_script = Path(__file__).resolve().with_name("transcribe_worker.py")
-            has_py = self.analysis_python.is_file() and worker_script.is_file()
-            has_fw = any((sp / "faster_whisper").is_dir() for sp in self.analysis_site_packages) if has_py else False
-            has_sep = any((sp / "audio_separator/separator/__init__.py").is_file() for sp in self.analysis_site_packages) if has_py else False
+            has_fw, has_sep = _transcription_tools(self.analysis_python, self.analysis_site_packages)
             return {
                 "ffmpeg": ffmpeg_ready,
                 "faster_whisper": has_fw,
@@ -411,7 +417,11 @@ class TranscribeManager:
         if not caps["faster_whisper"]:
             raise TranscribeError("未检测到 faster-whisper（tools/analysis/.venv），转录暂不可用。", "tool_missing")
         if mode == "vocal_sep" and not caps["vocal_separation"]:
-            raise TranscribeError("当前环境未安装 audio-separator，无法使用人声分离模式。", "tool_missing")
+            from .mac_app import ROOT, is_bundle
+            if is_bundle(ROOT):
+                raise TranscribeError("人声分离依赖不完整，请在菜单栏选择「安装或修复本地 AI…」，或切换为普通转录。", "tool_missing")
+            setup = "setup-local-ai.cmd" if os.name == "nt" else "setup-macos.command（本地 AI 选 y）"
+            raise TranscribeError(f"人声分离依赖不完整，请重跑 {setup} 补装，或切换为普通转录。", "tool_missing")
 
         current_sha = compute_media_sha256(media_path)
         existing = self.store.get_transcript_summary(bookmark_id)

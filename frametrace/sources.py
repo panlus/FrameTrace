@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import math
 import re
-from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 SOURCES = ("youtube", "bilibili", "vimeo", "douyin", "xiaohongshu", "mana")
 SOURCE_NAMES = {"youtube": "YouTube", "bilibili": "Bilibili", "vimeo": "Vimeo", "douyin": "抖音", "xiaohongshu": "小红书", "mana": "MANA"}
@@ -142,30 +142,6 @@ def parse_video_url(value: str) -> dict:
         "title": "待核实的 " + SOURCE_NAMES[source] + " 链接",
         "author": "", "thumbnail_url": None, "duration": None, "verified": False,
     }
-
-
-def external_search_url(source: str, query: str) -> str:
-    if source not in SOURCES:
-        raise SourceError("未知视频平台。")
-    if not isinstance(query, str) or not query.strip() or len(query) > 500:
-        raise SourceError("请输入 1–500 字符的搜索词。")
-    query = query.strip()
-    if any(ord(ch) < 32 for ch in query):
-        raise SourceError("搜索词包含无效字符。")
-    templates = {
-        "youtube": "https://www.youtube.com/results?" + urlencode({"search_query": query}),
-        "bilibili": "https://search.bilibili.com/all?" + urlencode({"keyword": query}),
-        "vimeo": "https://vimeo.com/search?" + urlencode({"q": query}),
-        "douyin": "https://www.douyin.com/search/" + quote(query, safe=""),
-        "xiaohongshu": "https://www.xiaohongshu.com/search_result?" + urlencode({"keyword": query, "source": "web_explore_feed"}),
-        "mana": "https://www.manamana.net/video?" + urlencode({"keyword": query}),
-    }
-    templates.update(instagram="https://www.instagram.com/explore/search/keyword/?" + urlencode({"q": query}),
-                     tiktok="https://www.tiktok.com/search?" + urlencode({"q": query}),
-                     x="https://x.com/search?" + urlencode({"q": query}),
-                     pinterest="https://www.pinterest.com/search/pins/?" + urlencode({"q": query}),
-                     reddit="https://www.reddit.com/search/?" + urlencode({"q": query}))
-    return templates[source]
 
 
 def parse_metadata_url(value: str) -> dict:

@@ -1,10 +1,10 @@
-﻿; FrameTrace v1.1.5 Windows Graphical Installer Script (Inno Setup 6)
+﻿; FrameTrace v1.1.6 Windows Graphical Installer Script (Inno Setup 6)
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.1.5"
+  #define MyAppVersion "1.1.6"
 #endif
 #ifndef SourceStage
-  #define SourceStage "..\release\stage\FrameTrace-win64-1.1.5"
+  #define SourceStage "..\release\stage\FrameTrace-win64-1.1.6"
 #endif
 #ifndef ReleaseOutDir
   #define ReleaseOutDir "..\release"
@@ -46,7 +46,6 @@ Name: "chinesesimplified"; MessagesFile: "compiler:Default.isl,ChineseSimplified
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 Name: "initlocalai"; Description: "{cm:InitLocalAITask}"; GroupDescription: "{cm:LocalAISection}"; Flags: unchecked
-Name: "initdouyin"; Description: "{cm:InitDouyinTask}"; GroupDescription: "{cm:LocalAISection}"; Flags: unchecked
 
 [Files]
 Source: "{#SourceStage}\frametrace\launcher.py"; DestName: "upgrade-check.py"; Flags: dontcopy
@@ -59,8 +58,7 @@ Name: "{group}\{cm:UninstallProgram,FrameTrace 帧迹}"; Filename: "{uninstallex
 Name: "{autodesktop}\FrameTrace 帧迹"; Filename: "{app}\FrameTrace.exe"; WorkingDir: "{app}"; IconFilename: "{app}\assets\frametrace.ico"; Tasks: desktopicon; Comment: "FrameTrace 帧迹 · 本地视频研究资料库"
 
 [Run]
-Filename: "{app}\runtime\python\python.exe"; Parameters: "-B ""{app}\scripts\setup_local_ai.py"" --pause-on-error"; WorkingDir: "{app}"; StatusMsg: "{cm:RunningInitLocalAI}"; Tasks: initlocalai; Flags: runmaximized
-Filename: "{app}\runtime\python\python.exe"; Parameters: "-B ""{app}\scripts\setup_local_ai.py"" --douyin-only --pause-on-error"; WorkingDir: "{app}"; StatusMsg: "{cm:RunningInitDouyin}"; Tasks: initdouyin; Flags: runmaximized
+Filename: "{app}\runtime\python\python.exe"; Parameters: "-X utf8 -B ""{app}\scripts\setup_local_ai.py"" --pause-on-error"; WorkingDir: "{app}"; StatusMsg: "{cm:RunningInitLocalAI}"; Tasks: initlocalai; Flags: runmaximized
 Filename: "{app}\FrameTrace.exe"; WorkingDir: "{app}"; Description: "{cm:LaunchProgram,FrameTrace 帧迹}"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]

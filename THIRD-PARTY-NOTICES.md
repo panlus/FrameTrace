@@ -1,6 +1,6 @@
 # FrameTrace 许可与第三方声明
 
-FrameTrace 原创部分按根目录 [LICENSE](LICENSE) 中的 MIT 许可分发，Copyright (c) 2026 Panlus Jing。第三方代码、组件、工具、模型和商标各自适用原有条款。下列包内相对路径以解压目录或安装目录为根。源码树不含构建产物。前端清单由 Vite 生成，打包时从已安装的依赖和 react-ui/src/vendor/react-bits/ 复制许可原文。Windows 专有运行时和工具路径仅适用于 Windows 版。macOS 在本机另行安装运行依赖。
+FrameTrace 原创部分按根目录 [LICENSE](LICENSE) 中的 MIT 许可分发，Copyright (c) 2026 Panlus Jing。第三方代码、组件、工具、模型和商标各自适用原有条款。下列包内相对路径以解压目录或安装目录为根。Windows 专有运行时和工具路径仅适用于 Windows 版。macOS App 路径以 `FrameTrace.app/Contents/Resources/FrameTrace/` 为根。
 
 ## Border Beam 原生适配器
 
@@ -46,7 +46,7 @@ THE SOFTWARE.
 
 ## Cobalt API 11.7.1
 
-FrameTrace starts the unmodified [imputnet/cobalt](https://github.com/imputnet/cobalt/tree/a636575b09de1fc55d9b8cd98cac88f5f2f16b42) API as a separate local loopback process. Cobalt API is licensed under **AGPL-3.0**. Its corresponding unmodified source and license are included under `tools/cobalt/` (`tools/cobalt/LICENSE`, `tools/cobalt/api`, and `tools/cobalt/packages`). On Windows releases, its runtime npm dependencies are bundled under `tools/cobalt/node_modules/` and retain their respective upstream licenses.
+FrameTrace starts the unmodified [imputnet/cobalt](https://github.com/imputnet/cobalt/tree/a636575b09de1fc55d9b8cd98cac88f5f2f16b42) API as a separate local loopback process. Cobalt API is licensed under **AGPL-3.0**. Its corresponding unmodified source and license are included under `tools/cobalt/` (`tools/cobalt/LICENSE`, `tools/cobalt/api`, and `tools/cobalt/packages`). On Windows and in the macOS app, its runtime npm dependencies are bundled under `tools/cobalt/node_modules/` and retain their respective upstream licenses.
 
 ## React Bits — ShapeGrid & Stack
 
@@ -63,14 +63,22 @@ Clean UI includes ShapeGrid.tsx and Stack.tsx by David Haz. Both are distributed
 
 ## Desktop System Tray & Icon Rendering (`pystray` & `Pillow`)
 
-Windows bundles these packages and their original distribution metadata under runtime/python/Lib/site-packages/. The optional desktop tray integration (`frametrace/launcher.py`) dynamically imports unmodified upstream Python packages when installed:
+The runtime includes these packages and their distribution metadata under runtime/python/Lib/site-packages/ on Windows and runtime/python/lib/python3.12/site-packages/ in the macOS app. The optional desktop tray integration (`frametrace/launcher.py`) dynamically imports unmodified upstream Python packages when installed:
 
 - **pystray** (`pystray` 0.19.5, [moses-palmer/pystray](https://github.com/moses-palmer/pystray)): LGPL-3.0 License (dynamically imported unmodified from `site-packages`; depends on **six** 1.17.0 under the MIT License).
 - **Pillow** (`Pillow` 13.0.0, [python-pillow/Pillow](https://github.com/python-pillow/Pillow)): MIT-CMU License.
 
-## Evil0ctal / Douyin_TikTok_Download_API 5.1.13
+## macOS app runtime
 
-FrameTrace optionally invokes the unmodified [Evil0ctal/Douyin_TikTok_Download_API](https://github.com/Evil0ctal/Douyin_TikTok_Download_API/tree/ed4ec42) (`dtk` 5.1.13, Apache-2.0) inside an isolated local Python 3.12 virtual environment under `tools/douyin-api/` via a `127.0.0.1` loopback bridge (`frametrace/douyin_bridge.py`). Upstream source, LICENSE and NOTICE remain in `tools/douyin-api/`, and its dependencies retain their upstream licenses.
+The app uses [CPython 3.12](https://github.com/astral-sh/python-build-standalone) under `runtime/python/`, Node.js v24.16.0 (`runtime/node/LICENSE`), and standalone FFmpeg and FFprobe (`tools/ffmpeg-LICENSE` for the selected binaries). [PyObjC](https://github.com/ronaldoussoren/pyobjc), certifi, [yt-dlp](https://github.com/yt-dlp/yt-dlp) with its default dependencies and EJS retain their upstream metadata in Python site-packages. Local AI environments are separate per-user installations.
+
+## Windows and macOS app 1.1.6 HTTP bridge
+
+Both builds pin unmodified [dtk 5.2.0](https://github.com/Evil0ctal/Douyin_TikTok_Download_API/tree/f8333fe68d088d99df334adf1153df94c632d892) under tools/douyin-api (Apache-2.0, LICENSE and NOTICE) and Python dependencies with their license files.
+
+## Source workspace and legacy macOS ZIP optional HTTP bridge
+
+Only the legacy ZIP copies the workspace DTK source without its virtual environment. FrameTrace optionally invokes the unmodified [Evil0ctal/Douyin_TikTok_Download_API](https://github.com/Evil0ctal/Douyin_TikTok_Download_API/tree/ed4ec42) (`dtk` 5.1.13, Apache-2.0) inside an isolated local virtual environment under `tools/douyin-api/` via a `127.0.0.1` loopback bridge (`frametrace/douyin_bridge.py`). Upstream source, LICENSE and NOTICE remain in `tools/douyin-api/`, and its dependencies retain their upstream licenses.
 
 ## M2 Local Video Preprocessing Engines (`tools/analysis/.venv`)
 

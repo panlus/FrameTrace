@@ -1044,16 +1044,13 @@ def _extract_usage(raw_usage: object) -> dict:
         rt = details.get("reasoning_tokens")
         if isinstance(rt, int) and not isinstance(rt, bool) and rt > 0:
             reasoning_tokens = rt
+            usage["reasoning_in_output"] = True
     if reasoning_tokens is None:
         for key in ("reasoning_tokens", "thoughts_token_count"):
             rt = raw_usage.get(key)
             if isinstance(rt, int) and not isinstance(rt, bool) and rt > 0:
                 reasoning_tokens = rt
                 break
-    if reasoning_tokens is None and all(k in usage for k in ("prompt_tokens", "completion_tokens", "total_tokens")):
-        inferred = usage["total_tokens"] - usage["prompt_tokens"] - usage["completion_tokens"]
-        if inferred > 0:
-            reasoning_tokens = inferred
     if reasoning_tokens is not None and reasoning_tokens > 0:
         usage["reasoning_tokens"] = reasoning_tokens
     return usage
@@ -1652,6 +1649,9 @@ def _extract_gemini_usage(raw_meta: object) -> dict:
         val = raw_meta.get(src_k)
         if isinstance(val, int) and not isinstance(val, bool) and val > 0:
             out[dst_k] = val
+    # Gemini reports candidate text and thoughts in separate counters.
+    if "reasoning_tokens" in out and "completion_tokens" in out:
+        out["reasoning_in_output"] = False
     return out
 
 
@@ -2024,6 +2024,7 @@ def _openai_responses_usage(raw_usage: object) -> dict:
         rt = details.get("reasoning_tokens")
         if isinstance(rt, int) and not isinstance(rt, bool):
             out["reasoning_tokens"] = rt
+            out["reasoning_in_output"] = True
     return out
 
 

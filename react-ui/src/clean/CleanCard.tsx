@@ -22,7 +22,7 @@ export interface CardActions {
   relinkDownload?: (item: VideoItem) => void;
 }
 export function needsDouyinGuide(code?: string) {
-  return code === 'cookie_missing' || code === 'cookie_invalid' || code === 'cookie_unreadable';
+  return code === 'public_unavailable' || code === 'cookie_missing' || code === 'cookie_invalid' || code === 'cookie_unreadable';
 }
 
 export function DownloadGuide({ task, actions, disabled }: {
@@ -31,9 +31,9 @@ export function DownloadGuide({ task, actions, disabled }: {
   if (!task || !['failed', 'error'].includes(task.status) || !actions.platformHelp) return null;
   const source = guideSource(task.url);
   if (!source) return null;
-  return <Button type="button" variant="outline" size="sm" className="justify-self-start text-xs" disabled={disabled}
-    onClick={() => actions.platformHelp?.({ source, code: task.error_code ?? 'failed', operation: '下载', retry: () => actions.retryDownload(task) })}>
-    {needsDouyinGuide(task.error_code) ? '配置抖音授权' : '查看平台设置'}</Button>;
+  return <Button type="button" variant={needsDouyinGuide(task.error_code) ? 'default' : 'outline'} size="sm" className="justify-self-start text-xs" disabled={disabled}
+    onClick={() => actions.platformHelp?.({ source, url: task.url, code: task.error_code ?? 'failed', operation: '下载', retry: () => actions.retryDownload(task) })}>
+    {needsDouyinGuide(task.error_code) ? '验证与重试' : '查看平台设置'}</Button>;
 }
 
 export function durationLabel(value: number | null | undefined) {
@@ -46,6 +46,7 @@ export function progressPresentation(task: DownloadTask) {
   if (task.status === 'cancelling') return { label: '取消中…', value: null };
   if (task.status === 'queued') return { label: '排队中，等待开始下载', value: null };
   if (task.phase === 'downloading') {
+    if (!task.down_bytes && !task.total_bytes && /^https:\/\/(?:www|v)\.douyin\.com\//.test(task.url)) return { label: '正在获取抖音视频…', value: null };
     const percent = task.percent;
     const known = typeof percent === 'number' && Number.isFinite(percent) && percent >= 0 && percent <= 100;
     const speed = task.speed_bps;
@@ -67,6 +68,12 @@ export function CleanCard({ item, folders, task, actions, busy, cardError, onSav
   onSave?: () => void; onEdit?: () => void; onDelete?: () => void; onResolve?: () => void;
   onFolder?: (id: number | null) => void; onTag?: (tag: string) => void; onOpenReport?: (reportId: string) => void;
 }) {
+  // Keep the failed attempt in the dock, but show a newer local link on the card.
+  if (item.source === 'douyin' && item.download?.status === 'completed' && task
+    && (task.status === 'failed' || task.status === 'error')
+    && Date.parse(String(item.download.completed_at)) >= Date.parse(String(task.created_at))) {
+    task = item.download;
+  }
   const isDownloaded = Boolean(item.downloaded || item.download?.status === 'completed' || task?.status === 'completed');
   const primary = cardThumbnail(item) || (isDownloaded && Number.isSafeInteger(item.id) && Number(item.id) > 0 ? `/api/library/${item.id}/thumbnail` : undefined);
   const fallback = safeThumbnailUrl(item.thumbnail_url);
@@ -86,6 +93,9 @@ export function CleanCard({ item, folders, task, actions, busy, cardError, onSav
   }
   const url = safeExternalUrl(item.url); const completed = task?.status === 'completed' ? task : item.download?.status === 'completed' ? item.download : undefined;
   const running = task && ['queued', 'running', 'cancelling'].includes(task.status);
+  const linkLocal = item.source === 'douyin' && item.id && !isDownloaded && !item.missing_download && actions.relinkDownload
+    ? <Button type="button" variant="outline" size="sm" className="justify-self-start text-xs" disabled={busy || Boolean(running)}
+        onClick={() => actions.relinkDownload?.(item)}><Link2 />关联本地视频</Button> : null;
   if (library) {
     const currentTask = task ?? item.download;
     const inProgress = currentTask?.status === 'queued' || currentTask?.status === 'running' || currentTask?.status === 'cancelling';
@@ -114,10 +124,10 @@ export function CleanCard({ item, folders, task, actions, busy, cardError, onSav
             {primary && <Button type="button" size="xs" variant="outline" className="rounded-md" aria-label={`重试缩略图：${item.title}`} title="重试缩略图" disabled={coverState === 'retrying'} onClick={retryCover}><RefreshCw size={12} />重试</Button>}
           </div>}
           <div className="absolute top-2 left-2"><Badge variant="secondary" className="px-2 py-0.5 text-xs">{sourceLabel}</Badge></div>
-          {url && <Button asChild size="icon-sm" variant="secondary" className="absolute top-2 right-2 rounded-md"><a href={url} target="_blank" rel="noopener noreferrer" aria-label={`在原站打开：${item.title}`} title="在原站打开"><ExternalLink size={14} /></a></Button>}
+          {url && <Button asChild size="icon-sm" variant="secondary" className="absolute top-2 right-2 rounded-md"><a data-ft-original href={url} target="_blank" rel="noopener noreferrer" aria-label={`在原站打开：${item.title}`} title="在原站打开"><ExternalLink size={14} /></a></Button>}
           {duration !== null && <span className="clean-timecode absolute right-2 bottom-2" aria-label={`时长 ${duration}`}>{duration}</span>}
         </div>
-        <h3 className="m-0 line-clamp-2 text-base font-semibold leading-snug" title={item.title}>{url ? <a className="clean-source-title" href={url} target="_blank" rel="noopener noreferrer">{item.title}</a> : item.title}</h3>
+        <h3 className="m-0 line-clamp-2 text-base font-semibold leading-snug" title={item.title}>{url ? <a className="clean-source-title" data-ft-original href={url} target="_blank" rel="noopener noreferrer">{item.title}</a> : item.title}</h3>
         <div className="flex min-w-0 items-center justify-between gap-2 text-xs text-muted-foreground">
           <span className="min-w-0 truncate" title={item.author || undefined}>{item.author || '作者待解析'}</span>
           {(!item.verified || busy) && <span className="flex shrink-0 items-center gap-1"><span role="status">{busy ? '更新中…' : '未验证'}</span>{onResolve && <Button size="icon-xs" type="button" variant="ghost" className="clean-hit-expand rounded-md" disabled={busy} onClick={onResolve} aria-label="重新补全元数据" title="重新补全元数据（不下载视频）"><RefreshCw size={13} /></Button>}</span>}
@@ -129,6 +139,7 @@ export function CleanCard({ item, folders, task, actions, busy, cardError, onSav
         {item.tags && item.tags.length > 0 && <div className="flex min-w-0 flex-wrap gap-1">{item.tags.map(tag => onTag ? <TagChip key={tag} tag={tag} label={`筛选标签 ${tag}`} onClick={() => onTag(tag)} /> : <Badge key={tag} variant="secondary">{tag}</Badge>)}</div>}
         {currentTask && currentTask.status !== 'completed' && <div role="status">{inProgress ? <HaloProgress indicatorClassName="from-cyan-300 to-sky-400" {...progressPresentation(currentTask)} /> : <p className="m-0 line-clamp-2 text-xs text-muted-foreground" title={currentTask.message}>{currentTask.message}</p>}</div>}
         <DownloadGuide task={currentTask} actions={actions} disabled={busy || inProgress} />
+        {linkLocal}
         {cardError && <p className="m-0 text-xs" role="alert">{cardError}</p>}
       </CardContent>
       <CardFooter className="clean-library-footer mt-auto flex-col items-stretch gap-2 px-3.5">
@@ -196,10 +207,11 @@ export function CleanCard({ item, folders, task, actions, busy, cardError, onSav
     </CardContent>
     <CardFooter className="mt-auto flex-col items-stretch gap-2 px-4">
       <div className="flex flex-wrap items-center gap-2" role="group" aria-label="主要操作">
-      {onSave && <Button type="button" variant="secondary" className="h-9 rounded-lg px-3 text-xs font-medium" disabled={busy} onClick={onSave}>{item.saved ? '更新收藏元数据' : '收藏'}</Button>}
+      {linkLocal}
+      {onSave && <Button type="button" variant={item.source === 'douyin' && !item.saved ? 'default' : 'secondary'} className="h-9 rounded-lg px-3 text-xs font-medium" disabled={busy} onClick={onSave}>{item.saved ? '更新收藏元数据' : '收藏'}</Button>}
       {!shortNote && <Button type="button" variant="outline" className="h-9 rounded-lg px-3 text-xs font-medium" disabled={busy || Boolean(running)} onClick={() => actions.download(item)}>{task?.status === 'cancelling' ? '取消中…' : task?.status === 'failed' ? '重新下载' : '下载'}</Button>}
       <Button type="button" variant="outline" className="h-9 rounded-lg px-3 text-xs font-medium" onClick={() => actions.analyze(item)}>分析 / 报告</Button>
-      {url && <a className="clean-source-action ml-auto inline-flex items-center whitespace-nowrap text-xs" href={url} target="_blank" rel="noopener noreferrer">原始来源 ↗</a>}
+      {url && <a className="clean-source-action ml-auto inline-flex items-center whitespace-nowrap text-xs" data-ft-original href={url} target="_blank" rel="noopener noreferrer">原始来源 ↗</a>}
       </div>
       <details className="min-w-0 text-xs text-muted-foreground"><summary>详情与更多操作</summary>
       <div className="mt-3 grid min-w-0 gap-3 text-sm text-foreground">

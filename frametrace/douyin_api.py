@@ -1,7 +1,8 @@
-"""FrameTrace client for the local Douyin API bridge (Evil0ctal/dtk 5.1.13)."""
+"""FrameTrace client for the local Douyin API bridge (Evil0ctal/dtk)."""
 from __future__ import annotations
 
 import base64
+from contextlib import closing
 import http.client
 import json
 import os
@@ -10,7 +11,9 @@ import secrets
 import socket
 import subprocess
 import time
+import tempfile
 
+from .mac_app import user_workspace
 from .tools import ToolError
 
 BRIDGE_SERVICE = "frametrace-douyin-api"
@@ -23,8 +26,8 @@ class DouyinBridgeError(ToolError):
 def _bridge_error(doc: dict, status: int) -> ToolError:
     code = doc.get("code")
     if code not in ("unsupported_url", "unsupported_content", "timed_out", "cookie_missing",
-                    "cookie_invalid", "cookie_unreadable", "no_stream", "network_error",
-                    "size_out_of_range", "download_failed", "internal_error"):
+                    "cookie_invalid", "cookie_unreadable", "public_unavailable", "no_stream", "network_error",
+                    "size_out_of_range", "rate_limited", "download_failed", "internal_error"):
         code = "extraction_failed"
     message = doc.get("message")
     if not isinstance(message, str) or not message.strip():
@@ -36,6 +39,8 @@ class DouyinAPI:
     def __init__(self, process, port: int, token: str):
         self.process = process
         self.owner = None
+        self.sandbox = None
+        self.guest = False
         self.port = port
         self.token = token
         self.origin = f"http://127.0.0.1:{port}"
@@ -87,52 +92,81 @@ class DouyinAPI:
         return canonical
 
     def resolve(self, url: str) -> dict:
-        return self._request_json("POST", "/resolve", {"url": url}, timeout=25.0)
+        return self._request_json("POST", "/resolve", {"url": url}, timeout=80.0)
 
     def download(self, url: str, target: Path, tick, *, limit: int = 8 << 30, metadata: dict | None = None) -> Path:
         path = target / "media.mp4"
-        conn = self._conn(timeout=30.0)
-        try:
+        payload = {"url": url}
+        seen = set()
+        while True:
             tick(0, None)
-            body = json.dumps({"url": url}, ensure_ascii=False).encode("utf-8")
-            conn.request("POST", "/download", body=body, headers=self._headers(json_body=True))
-            response = conn.getresponse()
-            if response.status != 200:
-                raw = response.read(16 * 1024)
-                try:
-                    doc = json.loads(raw.decode("utf-8"))
-                except (ValueError, UnicodeError):
-                    doc = {}
-                raise _bridge_error(doc if isinstance(doc, dict) else {}, response.status)
-            meta_b64 = response.getheader("X-Douyin-Meta")
-            if metadata is not None and isinstance(meta_b64, str) and len(meta_b64) <= 8192:
-                try:
-                    decoded = json.loads(base64.b64decode(meta_b64).decode("utf-8"))
-                    if isinstance(decoded, dict):
-                        metadata.update(decoded)
-                except (ValueError, UnicodeError):
-                    pass
-            raw_total = response.getheader("Content-Length")
-            total = int(raw_total) if raw_total and raw_total.isdigit() else None
-            if total is not None and not 0 < total <= limit:
-                raise ToolError("媒体大小超出范围。")
-            size = 0
-            with path.open("xb") as stream:
+            conn = self._conn(timeout=100.0)
+            try:
+                body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                conn.request("POST", "/download", body=body, headers=self._headers(json_body=True))
+                with closing(conn.getresponse()) as response:
+                    if response.status != 200:
+                        raw = response.read(16 * 1024)
+                        try:
+                            doc = json.loads(raw.decode("utf-8"))
+                        except ValueError:
+                            doc = {}
+                        if not isinstance(doc, dict):
+                            doc = {}
+                        if response.status != 502 or doc.get("code") != "download_failed" or not doc.get("retry"):
+                            raise _bridge_error(doc, response.status)
+                        key = doc["retry"]
+                    else:
+                        try:
+                            self._save_media(response, path, tick, limit)
+                        except http.client.IncompleteRead:
+                            key = response.getheader("X-Douyin-Retry")
+                        else:
+                            self._read_metadata(response, metadata)
+                            return path
+                    if not isinstance(key, str) or not key or key in seen:
+                        raise ToolError("抖音视频传输不完整。", "download_failed")
+                    seen.add(key)
+                    payload["retry"] = key
+            except (OSError, ValueError, http.client.HTTPException):
+                raise ToolError("抖音视频传输失败或超时。", "download_failed") from None
+            finally:
+                conn.close()
+
+    @staticmethod
+    def _read_metadata(response, metadata: dict | None) -> None:
+        meta_b64 = response.getheader("X-Douyin-Meta")
+        if metadata is not None and isinstance(meta_b64, str) and len(meta_b64) <= 8192:
+            try:
+                decoded = json.loads(base64.b64decode(meta_b64).decode("utf-8"))
+                if isinstance(decoded, dict):
+                    metadata.update(decoded)
+            except ValueError:
+                pass
+
+    @staticmethod
+    def _save_media(response, path: Path, tick, limit: int) -> None:
+        raw_total = response.getheader("X-Douyin-Length") or response.getheader("Content-Length")
+        total = int(raw_total) if raw_total is not None else None
+        if total is None and not response.chunked:
+            raise ToolError("抖音视频缺少可验证的传输长度。", "download_failed")
+        if total is not None and not 0 < total <= limit:
+            raise ToolError("媒体大小超出范围。", "size_out_of_range")
+        size = 0
+        stream = path.open("xb")
+        try:
+            with stream:
                 while chunk := response.read1(256 * 1024):
                     size += len(chunk)
-                    if size > limit:
-                        raise ToolError("媒体大小超出范围。")
+                    if size > (total or limit):
+                        raise ToolError("媒体大小超出范围。", "size_out_of_range")
                     tick(size, total)
                     stream.write(chunk)
-            if not size or (total is not None and size != total):
-                raise ToolError("抖音视频传输不完整。")
-            return path
-        except ToolError:
+                if not size or (total is not None and size != total):
+                    raise ToolError("抖音视频传输不完整。", "download_failed")
+        except BaseException:
+            path.unlink(missing_ok=True)
             raise
-        except (OSError, ValueError, http.client.HTTPException):
-            raise ToolError("抖音视频传输失败或超时。") from None
-        finally:
-            conn.close()
 
     def close(self) -> None:
         if self.owner:
@@ -144,6 +178,13 @@ class DouyinAPI:
             except subprocess.TimeoutExpired:
                 self.process.kill()
                 self.process.wait(timeout=4)
+        if self.sandbox:
+            self.sandbox.cleanup()
+
+    @staticmethod
+    def installed(root: Path) -> bool:
+        base = root / "tools/douyin-api"
+        return (base / "src").is_dir() and ((base / "guest").is_dir() or (base / ".venv").is_dir())
 
     @staticmethod
     def _parse_pyvenv_cfg(cfg: Path) -> dict[str, str]:
@@ -225,7 +266,15 @@ class DouyinAPI:
         root = Path(root).resolve()
         api_dir = root / "tools/douyin-api"
         venv_dir = api_dir / ".venv"
-        python_exe, extra_paths = cls._resolve_venv_python(venv_dir)
+        guest = api_dir / "guest"
+        if guest.is_dir():
+            python_exe = root / ("runtime/python/python.exe" if os.name == "nt" else "runtime/python/bin/python3.12")
+            extra_paths = [guest]
+            if not all((guest / name).is_file() for name in (
+                    "httpx/__init__.py", "wreq/__init__.py")):
+                raise DouyinBridgeError("抖音组件不完整，请重新安装帧迹。", "tool_missing")
+        else:
+            python_exe, extra_paths = cls._resolve_venv_python(venv_dir)
         bridge = Path(__file__).resolve().with_name("douyin_bridge.py")
         if not python_exe.is_file():
             stale = cls._venv_stale_hint(venv_dir)
@@ -234,8 +283,10 @@ class DouyinAPI:
             raise DouyinBridgeError("未检测到 tools/douyin-api/.venv，请先部署抖音解析依赖。", "tool_missing")
         if not bridge.is_file():
             raise DouyinBridgeError("未找到 frametrace/douyin_bridge.py。", "tool_missing")
-        cookie_path = (cookie_file if cookie_file is not None else root / "data/douyin_cookie.txt").resolve()
-        if not cookie_path.is_relative_to(root):
+        state = user_workspace(root)
+        default_cookie = state / "data/douyin_cookie.txt"
+        cookie_path = (cookie_file if cookie_file is not None else default_cookie).resolve()
+        if not cookie_path.is_relative_to(state) or (state != root and cookie_path != default_cookie):
             raise DouyinBridgeError("抖音 Cookie 路径必须位于 FrameTrace 工作区内。")
 
         with socket.socket() as reserve:
@@ -257,6 +308,12 @@ class DouyinAPI:
             PYTHONPATH=os.pathsep.join(py_paths),
             PYTHONIOENCODING="utf-8",
         )
+        sandbox = None
+        if guest.is_dir():
+            sandbox = tempfile.TemporaryDirectory(prefix="ft-dy-", ignore_cleanup_errors=True)
+            home = sandbox.name
+            env.update(HOME=home, USERPROFILE=home, APPDATA=home, LOCALAPPDATA=home,
+                       TMP=home, TEMP=home, TMPDIR=home, PYTHONUTF8="1")
         proc = subprocess.Popen(
             [str(python_exe), "-B", str(bridge)],
             cwd=api_dir,
@@ -267,19 +324,21 @@ class DouyinAPI:
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         client = cls(proc, port, token)
+        client.sandbox = sandbox
         try:
             if os.name == "nt":
                 from .downloads import WindowsProcessOwner
 
                 client.owner = WindowsProcessOwner(proc)
-            for _ in range(80):
+            for _ in range(180 if guest.is_dir() else 80):
                 if proc.poll() is not None:
                     break
                 try:
                     info = client.health()
                     if info.get("ok") is True and info.get("service") == BRIDGE_SERVICE:
+                        client.guest = info.get("guest") is True
                         if os.name == "nt":
-                            rows = subprocess.check_output(["netstat", "-ano", "-p", "tcp"], timeout=5).splitlines()
+                            rows = subprocess.check_output(["netstat", "-ano", "-p", "tcp"], timeout=5, creationflags=subprocess.CREATE_NO_WINDOW).splitlines()
                             if any(
                                 len(cols := row.split()) == 5
                                 and cols[1] == f"127.0.0.1:{port}".encode()

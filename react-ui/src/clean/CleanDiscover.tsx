@@ -28,9 +28,7 @@ function templateBadgeLabel(value?: string | null): string {
   }
 }
 
-function looksLikeUrl(value: string): boolean {
-  return /^(?:https?:\/\/|www\.|[a-z0-9-]+\.(?:com|cn|tv|be|net|org|io|gg)\/)/i.test(value.trim());
-}
+const linkHint = '请粘贴视频链接或含链接的分享文案。查找本地资料请按 Ctrl + K。';
 
 function CompactThumb({
   sources,
@@ -68,7 +66,7 @@ const WORKFLOW_STEPS = [
     key: 'capture',
     icon: Link2,
     title: '粘贴链接并收藏',
-    body: '粘贴单条作品链接，点击「解析链接」查看信息，再点「收藏」。关键词只搜 YouTube。',
+    body: '粘贴视频链接或含链接的分享文案，点击「解析链接」查看信息，再点「收藏」。',
   },
   {
     step: '02',
@@ -107,7 +105,6 @@ export function CleanDiscover({
   replaceItem,
   notify,
 }: {
-  keywordTool?: boolean;
   active: boolean;
   openBookmark: (item: Bookmark) => void;
   onNavigate: (view: View) => void;
@@ -159,6 +156,12 @@ export function CleanDiscover({
 
   async function search(term = query) {
     if (!term.trim()) {
+      form.current?.querySelector('input')?.focus({ preventScroll: true });
+      return;
+    }
+    if (!/https?:\/\//i.test(term)) {
+      resetSearch();
+      setError(linkHint);
       form.current?.querySelector('input')?.focus({ preventScroll: true });
       return;
     }
@@ -216,7 +219,7 @@ export function CleanDiscover({
     else void search(douyinItem.url);
   }
 
-  const external = safeExternalUrl(result?.external_url);
+  const external = result?.status === 'resolved' || result?.status === 'unverified' ? safeExternalUrl(result.external_url) : undefined;
   const exploring = active && !busy && !error && !result;
   const sortedBookmarks = useMemo(() => sortBookmarks(bookmarks, 'newest'), [bookmarks]);
   const recent = useMemo(() => (exploring ? sortedBookmarks.slice(0, 3) : []), [exploring, sortedBookmarks]);
@@ -256,7 +259,7 @@ export function CleanDiscover({
 
   const bookmarkMap = useMemo(() => new Map(bookmarks.map(item => [item.id, item])), [bookmarks]);
   const platform = guideSource(query);
-  const isUrlInput = Boolean(platform) || looksLikeUrl(query);
+  const checkingDouyin = busy && platform === 'douyin';
   const shortNote = result?.status === 'unverified' && result.items[0]?.source === 'xiaohongshu' && isNoteShort(result.items[0].url);
   const failedSource = result?.status === 'unverified' ? result.items[0]?.source : error ? platform : undefined;
 
@@ -305,20 +308,21 @@ export function CleanDiscover({
                 restingStrength={0.92}
                 engagedStrength={1}
                 beamDuration={3.8}
-                aria-label="发现视频"
-                placeholder="粘贴链接后解析，或输入关键词搜 YouTube…"
+                aria-label="视频链接或分享文案"
+                placeholder="粘贴视频链接或含链接的分享文案…"
                 value={query}
                 onChange={event => {
                   setQuery(event.target.value);
-                  if (!event.target.value.trim()) resetSearch();
+                  if (!event.target.value.trim() || error === linkHint) resetSearch();
                 }}
                 onClear={returnToExplore}
               />
-              <HaloButton type="submit" className="clean-capture-cta" isLoading={busy} loadingText="解析中…">
-                {isUrlInput ? '解析链接' : '搜索 YouTube'}
+              <HaloButton type="submit" className="clean-capture-cta" isLoading={busy}>
+                解析链接
               </HaloButton>
-              {busy && <BeamHover><Button className="clean-control rounded-lg" type="button" variant="outline" onClick={() => resetSearch()}>取消查询</Button></BeamHover>}
+              {busy && <BeamHover><Button className="clean-control rounded-lg" type="button" variant="outline" onClick={() => resetSearch()}>取消解析</Button></BeamHover>}
             </form>
+            {checkingDouyin && <p className="m-0 text-sm" role="status">正在获取抖音公开作品信息…</p>}
             <div className="clean-capture-platforms">
               <Button type="button" variant="ghost" size="sm" className="px-1 text-xs"
                 onClick={() => actions.platformHelp?.({ source: platform })}>支持的平台与设置</Button>
@@ -474,15 +478,15 @@ export function CleanDiscover({
 
     {(error || result) && <div className="flex flex-wrap items-center gap-3">
       <p className="m-0 text-sm" role={error || result?.status === 'error' ? 'alert' : 'status'}>
-        {shortNote ? '这条小红书短链未能解析，可先点「收藏」。用浏览器打开，复制跳转后的完整笔记链接再试。' : error || result?.message} {external && <a className="whitespace-nowrap" href={external} target="_blank" rel="noopener noreferrer">{shortNote ? '打开原链接' : result?.status === 'external' ? '打开原站搜索' : '在原平台查看'} ↗</a>}
+        {shortNote ? '这条小红书短链未能解析，可先点「收藏」。用浏览器打开，复制跳转后的完整笔记链接再试。' : error || result?.message} {external && <a className="whitespace-nowrap" data-ft-original href={external} target="_blank" rel="noopener noreferrer">{shortNote ? '打开原链接' : '在原平台查看'} ↗</a>}
       </p>
-      {failedSource && <Button type="button" variant="outline"
-        onClick={() => actions.platformHelp?.({ source: failedSource, code: result?.error_code ?? 'failed',
+      {failedSource && <Button type="button" variant={needsDouyinGuide(result?.error_code) ? 'default' : 'outline'}
+        onClick={() => actions.platformHelp?.({ source: failedSource, url: douyinItem?.url, code: result?.error_code ?? 'failed',
           operation: '解析', retry: shortNote ? undefined : douyinItem ? retryDouyin : () => void search() })}>
-        {needsDouyinGuide(result?.error_code) ? '配置抖音授权' : '查看平台设置'}</Button>}
+        {needsDouyinGuide(result?.error_code) ? '验证与重试' : '查看平台设置'}</Button>}
       {shortNote && <Button type="button" variant="secondary" onClick={() => form.current?.querySelector('input')?.select()}>选中原链接</Button>}
-      {douyinItem && <Button type="button" variant="secondary" disabled={saving.includes(douyinItem.url)} onClick={retryDouyin}>重试解析</Button>}
-      {(error || result?.status === 'error') && <BeamHover><Button className="clean-control rounded-lg" type="button" variant="secondary" onClick={() => void search()}>重试</Button></BeamHover>}
+      {douyinItem && !needsDouyinGuide(result?.error_code) && <Button type="button" disabled={saving.includes(douyinItem.url)} onClick={retryDouyin}>重试解析</Button>}
+      {error !== linkHint && (error || result?.status === 'error') && <BeamHover><Button className="clean-control rounded-lg" type="button" variant="secondary" onClick={() => void search()}>重试</Button></BeamHover>}
       <BeamHover><Button className="clean-control rounded-lg" type="button" variant="outline" onClick={returnToExplore}>返回首页</Button></BeamHover>
     </div>}
 
