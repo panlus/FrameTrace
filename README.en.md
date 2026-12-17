@@ -44,7 +44,7 @@ By default, FrameTrace checks GitHub for a stable release at most once every sev
 3. **Install the optional analysis tools.** On Windows, choose 初始化本地 AI 分析环境 in the Start menu. On Mac, open the FrameTrace menu bar icon and choose **安装或修复本地 AI…**.
 4. **Configure and analyze.** Go to 设置 → AI 模型与分析 API → 添加模型配置. Choose a provider, enter a key if required, select a model and click 添加并保存. On the downloaded clip, click 分析 / 报告 → 开始深度分析.
 5. **Read and export.** Open 报告 → 阅读报告 to review timecodes and keyframes by chapter. Choose 导出报告 for plain Markdown, a ZIP with images or PDF. PDF needs a compatible local browser. You can also choose 浏览器打印.
-6. **Find a scene.** Click 全库检索 or press `Ctrl + K` to search notes, reports and transcripts. In the example below, searching for 浪尖 (wave crest) and choosing 直达章节 on the 蓝色浪尖的落点 result takes you back to the first illustration.
+6. **Find a scene.** Click 全库检索 or press `Ctrl + K` on Windows or `⌘ K` on Mac to search notes, reports and transcripts. In the example below, searching for 浪尖 (wave crest) and choosing 直达章节 on the 蓝色浪尖的落点 result takes you back to the first illustration.
 
 ![FrameTrace 1.1.6 report reader showing chapter timecodes and a blue fractal keyframe](docs/images/report.png)
 
