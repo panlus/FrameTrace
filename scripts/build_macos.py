@@ -112,6 +112,19 @@ def _stage_cobalt(src: Path, node: Path, root: Path, arch: str) -> None:
         run(*runner, "rebuild", "isolated-vm", cwd=src, env=env)
     release.materialize_cobalt(src, root)
     nm = root / "tools/cobalt/node_modules"
+    # Intel builds isolated-vm from source. Ship the loadable addon, never
+    # node-gyp object files, makefiles or paths to the runner's SDK.
+    build_dir = nm / "isolated-vm/build"
+    if build_dir.is_dir():
+        addons = list((build_dir / "Release").glob("*.node"))
+        if not addons:
+            raise RuntimeError("Missing compiled isolated-vm addon")
+        for path in build_dir.rglob("*"):
+            if path.is_file() and path not in addons:
+                path.unlink()
+        for path in sorted(build_dir.rglob("*"), reverse=True):
+            if path.is_dir() and not any(path.iterdir()):
+                path.rmdir()
     for path in list(nm.rglob("prebuilds")):
         for folder in path.iterdir():
             if folder.is_dir() and folder.name != f"darwin-{node_arch}":
@@ -149,6 +162,22 @@ def _launcher(workspace: Path, app: Path, python_src: Path, tmp: Path) -> None:
     run("/usr/bin/iconutil", "-c", "icns", iconset, "-o", resources / "FrameTrace.icns")
 
 
+def _check_dependencies(path: Path, arch: str) -> None:
+    tool = ["/usr/bin/otool", "-arch", arch]
+    lines = subprocess.check_output([*tool, "-L", path], text=True).splitlines()[1:]
+    for index, line in enumerate(lines):
+        name = line.strip().split(" (compatibility version", 1)[0]
+        if not name.startswith("/") or name.startswith(("/System/Library/", "/usr/lib/")):
+            continue
+        # otool -L includes a dylib's own LC_ID_DYLIB before the actual loads.
+        # Delocated wheels (e.g. Pillow) can have /DLC/... IDs and relative loads.
+        if index == 0:
+            ids = subprocess.check_output([*tool, "-D", path], text=True).splitlines()[1:]
+            if [item.strip() for item in ids] == [name]:
+                continue
+        raise RuntimeError(f"Non-relocatable dependency in {path.name}: {line}")
+
+
 def _sign(app: Path, identity: str | None, tmp: Path, arch: str) -> None:
     sign = ["/usr/bin/codesign", "--force", "--sign", identity or "-"]
     if identity:
@@ -168,10 +197,7 @@ def _sign(app: Path, identity: str | None, tmp: Path, arch: str) -> None:
                 raise RuntimeError(f"Expected macOS binary: {path.name}")
             continue
         run("/usr/bin/lipo", path, "-verify_arch", arch)
-        deps = subprocess.check_output(["/usr/bin/otool", "-L", path], text=True)
-        for line in deps.splitlines()[1:]:
-            if line.startswith("\t/") and not line.startswith(("\t/System/Library/", "\t/usr/lib/")):
-                raise RuntimeError(f"Non-relocatable dependency in {path.name}: {line}")
+        _check_dependencies(path, arch)
         options = ["--entitlements", entitlements] if path == root / NODE else []
         run(*sign, *options, path)
     run(*sign, app)
