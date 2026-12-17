@@ -10,6 +10,9 @@ import sys
 import tempfile
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from scripts.build_macos import disk_operation
+
 SYSTEM = "/usr/bin:/bin:/usr/sbin:/sbin"
 
 
@@ -84,13 +87,13 @@ def verify(image, version):
         home = base / "帧迹 Clean User"
         app = home / "Applications/FrameTrace.app"
         app.parent.mkdir(parents=True)
-        run("/usr/bin/hdiutil", "attach", "-readonly", "-nobrowse", "-mountpoint", mount, image)
+        disk_operation("attach", "-readonly", "-nobrowse", "-mountpoint", mount, image)
         try:
             if os.readlink(mount / "Applications") != "/Applications":
                 raise RuntimeError("Applications link missing")
             run("/usr/bin/ditto", mount / "FrameTrace.app", app)
         finally:
-            run("/usr/bin/hdiutil", "detach", mount)
+            disk_operation("detach", mount)
         check(app, home, version)
 
 

@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import zipfile
 
 from frametrace import __version__
@@ -204,6 +205,23 @@ def _sign(app: Path, identity: str | None, tmp: Path, arch: str) -> None:
     run("/usr/bin/codesign", "--verify", "--deep", "--strict", app)
 
 
+def disk_operation(operation: str, *args) -> None:
+    # DiskImages can hold a just-created image briefly on hosted runners.
+    # Never retry a checksum failure or continue without a successful verify.
+    for delay in (0, 2, 4, 8, 16):
+        if delay:
+            time.sleep(delay)
+        try:
+            run("/usr/bin/hdiutil", operation, *args, stderr=subprocess.PIPE, text=True, timeout=180)
+            return
+        except subprocess.CalledProcessError as exc:
+            message = exc.stderr or ""
+            print(message, file=sys.stderr, flush=True)
+            if delay == 16 or not any(reason in message for reason in
+                                      ("Resource temporarily unavailable", "Resource busy")):
+                raise
+
+
 def _disk_image(folder: Path, output: Path, identity: str | None, profile: str | None) -> None:
     (folder / "Applications").symlink_to("/Applications", target_is_directory=True)
     run("/usr/bin/hdiutil", "create", "-volname", "FrameTrace", "-format", "UDZO",
@@ -219,7 +237,7 @@ def _disk_image(folder: Path, output: Path, identity: str | None, profile: str |
             raise RuntimeError(f"Notarization failed. Check submission {report.get('id')}")
         run("/usr/bin/xcrun", "stapler", "staple", output)
         run("/usr/bin/xcrun", "stapler", "validate", output)
-    run("/usr/bin/hdiutil", "verify", output)
+    disk_operation("verify", output)
 
 
 def build(workspace: Path, out: Path, source: Path, *, identity=None, profile=None, app_only=False) -> dict:
