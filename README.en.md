@@ -1,59 +1,81 @@
 # FrameTrace 帧迹
 
-[中文](README.md) · English · [Build from source](docs/BUILD.md)
+Collect video references from 11 platforms, generate illustrated shot breakdowns and find scenes by a line of dialogue. **Saving clips requires no AI.**
 
-**Turn video references into illustrated notes you can revisit shot by shot.** A local desktop app for Windows and macOS by Panlus Jing. The interface is in Chinese.
+**[Download the latest release · 1.1.6](https://github.com/panlus/FrameTrace/releases/latest)** · [Changelog (中文)](CHANGELOG.md) · [Report an issue](https://github.com/panlus/FrameTrace/issues) · [中文](README.md)
 
-Remember a sweep of light but not the film it came from? Organize clips in folders, tag them, detect shots and generate a report with keyframes. Search across notes, transcripts and reports to find the chapter and timecode.
+![FrameTrace 1.1.6 in dark mode showing eight references with folders and tags](docs/images/library.png)
 
-## Get FrameTrace
+*The 1.1.6 library shown here uses original fractal artwork and sample titles, platforms and download records. The interface is in Chinese.*
 
-[Latest release and SHA-256 manifest](https://github.com/panlus/FrameTrace/releases/latest) · [macOS preview builds](https://github.com/panlus/FrameTrace/actions/workflows/macos.yml)
+## Choose your download
 
-In 1.1.6, Discover accepts links and share text only. Local search remains available. The installers bundle public Douyin support and media tools. Local AI is optional.
+| Computer | Download 1.1.6 |
+| --- | --- |
+| Windows x64 · stable | [Windows installer (.exe)](https://github.com/panlus/FrameTrace/releases/download/v1.1.6/FrameTrace-Setup-1.1.6.exe) |
+| macOS 14+ · Apple Silicon (M series) · preview | [Apple Silicon (arm64.dmg)](https://github.com/panlus/FrameTrace/releases/download/v1.1.6/FrameTrace-macOS-1.1.6-arm64.dmg) |
+| macOS 14+ · Intel · preview | [Intel (x86_64.dmg)](https://github.com/panlus/FrameTrace/releases/download/v1.1.6/FrameTrace-macOS-1.1.6-x86_64.dmg) |
 
-- Windows x64 users can run `FrameTrace-Setup-1.1.6.exe` after exiting the tray and backing up data.
-- macOS 14+ preview users can choose the arm64 DMG for Apple Silicon or x86_64 for Intel. The app is ad hoc signed, without Developer ID or Apple notarization. macOS may block launch. Verify the checksum, drag the app to Applications, eject the image and launch from Applications.
+<details>
+<summary>Installation, signatures and checksums</summary>
 
-Quit before replacing the app. To migrate from the old ZIP, back up first and copy the old data folder to `~/Library/Application Support/FrameTrace/data/` before first launch. Never overwrite an existing library. Keep original media and check absolute paths.
+Check your download against the [SHA-256 manifest](https://github.com/panlus/FrameTrace/releases/download/v1.1.6/release-manifest-1.1.6.json). Both platforms include the basic download tools.
 
-## Which link should I use?
+- **Windows** — Run the unsigned installer, choose a writable folder and open FrameTrace 帧迹.
+- **Mac** — Check the chip or processor in About This Mac. Open the DMG, drag FrameTrace.app to Applications, eject the disk image and launch from Applications. The app has an ad hoc signature and no Developer ID signature. The DMG is unsigned. Neither is notarized by Apple, so macOS may block launch.
 
-| Platform | Link | Setup and downloads |
-| --- | --- | --- |
-| YouTube, Bilibili, Vimeo | Single videos, BV/av pages or numeric Vimeo pages. Save b23.tv links directly or use the expanded URL for metadata. | For Bilibili and Vimeo, use 下载 ▾ in the library to choose Chrome, Edge or Firefox for one download. Browser sessions are never selected automatically. |
-| Xiaohongshu | Paste the shared link or the video note URL from the address bar. Both `/explore/` and `/discovery/item/` are supported. | No cookie setup required. Only if an xhslink.com short link fails, open it in a browser and paste the full note URL after redirection. |
-| Douyin | A single video page or v.douyin.com link. | You can bookmark first. Public share support is bundled. |
-| MANA | `manamana.net/video/detail?id=NUMBER` | Public video pages need no extra setup. |
-| Instagram, X, Reddit | Single public video posts, excluding galleries. | Downloads require Cobalt, bundled in 1.1.6. |
-| TikTok, Pinterest | Full `tiktok.com/@user/video/NUMBER` or `pinterest.com/pin/NUMBER` links. | Downloads prefer Cobalt and can use yt-dlp if it is absent or for some compatibility failures. |
+</details>
 
-**Douyin** uses public shares by default. Optional local authorization is private. Never share your configuration or screenshots of it.
+<details>
+<summary>Updates and migration from the old Mac ZIP</summary>
 
-## Try one clip
+Quit from the system tray or menu bar and back up `data/` and any custom download folder. On Windows, run the new installer. On Mac, replacing the app keeps the same user data.
 
-1. **Collect.** Paste a video link you have permission to use into Discover (发现). Save it to a folder and tag it. Organizing references requires no model key.
-2. **Ask a question.** Download the clip, install local analysis tools and configure a model in Settings (设置). Open Analysis / Report (分析 / 报告) and ask “How does the bright line guide the eye toward the crest?” Include a transcript if the clip has dialogue.
-3. **Return to the shot.** Use library-wide search (全库检索) to find a phrase. Compare the timecoded chapter with its keyframes. Export Markdown, a ZIP with images, or PDF when supported locally.
+**Moving from the old Mac ZIP?** Before you first launch the app, use Finder to copy the entire old `data` folder into `~/Library/Application Support/FrameTrace/`. Keep the `data` folder itself. Avoid overwriting or merging an existing library. Keep the old directory and external media until you have checked all file paths.
 
-![Eight synthetic motion studies organized by folder and tag](docs/images/library.png)
+By default, FrameTrace checks GitHub for a stable release at most once every seven days. You decide when to download and install. Use 设置 → 软件更新 to check manually or disable automatic checks.
 
-*Library. The covers, titles and platform records are synthetic. No real footage was used.*
+</details>
 
-![A report showing a timecoded outline and the first blue wave keyframe](docs/images/report.png)
+## Start with one clip
 
-*Report reader. The three chapters use synthetic frames and hand-written text. No model was called.*
+1. **Save.** In Discover (发现), paste one video link or share text containing one link. Click 解析链接, then 收藏 on the result to save it. Discover no longer searches external sites by keyword.
+2. **Download.** In Library (资料库), organize clips into folders and add tags without an API key. To analyze a clip, click 下载 on its card. A link can resolve even when permissions or network conditions prevent a download.
+3. **Install the optional analysis tools.** On Windows, choose 初始化本地 AI 分析环境 in the Start menu. On Mac, open the FrameTrace menu bar icon and choose **安装或修复本地 AI…**.
+4. **Configure and analyze.** Go to 设置 → AI 模型与分析 API → 添加模型配置. Choose a provider, enter a key if required, select a model and click 添加并保存. On the downloaded clip, click 分析 / 报告 → 开始深度分析.
+5. **Read and export.** Open 报告 → 阅读报告 to review timecodes and keyframes by chapter. Choose 导出报告 for plain Markdown, a ZIP with images or PDF. PDF needs a compatible local browser. You can also choose 浏览器打印.
+6. **Find a scene.** Click 全库检索 or press `Ctrl + K` to search notes, reports and transcripts. In the example below, searching for 浪尖 (wave crest) and choosing 直达章节 on the 蓝色浪尖的落点 result takes you back to the first illustration.
 
-## Data and network access
+![FrameTrace 1.1.6 report reader showing chapter timecodes and a blue fractal keyframe](docs/images/report.png)
 
-- Bookmarks, notes, frames, transcripts and reports stay in the local `data/` directory. Videos go to your download folder. Resolving links and downloading contact the source platform and depend on access rights and site restrictions.
-- Shot detection and transcription run locally. Installing dependencies and fetching models requires internet access. Cloud analysis can send metadata, notes, transcripts, selected frames or compressed audio and video to your provider. Optional web search sends queries. Review provider terms and costs before use.
-- On startup, the default interface checks GitHub for a stable release at most once every seven days, including failed attempts. Checks send no library files or model keys. A blue dot indicates an update. You can snooze or skip it, check manually or disable automatic checks in Settings → Software updates (软件更新). Downloads and installation are manual.
+*This report uses an original sample clip and handwritten chapters. No model was called.*
 
-## Feedback and development
+<details>
+<summary>Which links work on the 11 platforms?</summary>
 
-Please report your OS version, steps and expected result in [Issues](https://github.com/panlus/FrameTrace/issues). Redact local paths and omit API keys, cookies and private media.
+Open 支持的平台与设置 in Discover or Settings to check download requirements and installed tools.
 
-[Build and test guide (Chinese)](docs/BUILD.md) · [MIT license](LICENSE) · [Third-party notices](THIRD-PARTY-NOTICES.md)
+| Platform | Link to paste |
+| --- | --- |
+| YouTube, Bilibili, Vimeo | A single video page. For Bilibili, try the full BV or av page if a short link lacks details. For Vimeo, use the numeric video page. |
+| Douyin, Xiaohongshu | A Douyin video or short link, or a Xiaohongshu video note. Douyin tries public sharing by default. If a short note link fails, copy the full address after the redirect. |
+| MANA | A project page such as `manamana.net/video/detail?id=123`. |
+| Instagram, X / Twitter, Reddit | A public post with a single video. Avoid albums. |
+| TikTok, Pinterest | The full URL of one video or video Pin. Avoid profile and board links. |
 
-Original work © 2026 Panlus Jing. Third-party terms remain in effect, including MIT + Commons Clause for React Bits ShapeGrid and Stack.
+For Bilibili and Vimeo, the menu beside 下载 lets you choose a signed-in browser for one download. Optional Douyin credentials are stored locally in plain text. Keep that file private.
+
+</details>
+
+<details>
+<summary>Local data and network access</summary>
+
+Bookmarks, notes, keyframes, transcripts and reports live in the local `data/` folder. Videos go to the folder set under 设置 → 视频下载. Shot detection and transcription run locally. Resolving links and downloading contact the source site. Installing components, fetching models and checking for updates require internet access.
+
+Cloud analysis may send clip details, notes, transcripts, keyframes or compressed audio and video to your provider and incur charges. Optional web research also sends search terms. Use only material you have permission to process. Redact paths, keys, cookies and private media from issue reports.
+
+</details>
+
+Developed by Panlus Jing with AI. Original work © 2026 Panlus Jing under the [MIT license](LICENSE). [Third-party terms](THIRD-PARTY-NOTICES.md) apply, including MIT + Commons Clause for React Bits ShapeGrid and Stack.
+
+[Build and test guide (Chinese)](https://github.com/panlus/FrameTrace/blob/main/docs/BUILD.md) · [macOS preview builds](https://github.com/panlus/FrameTrace/actions/workflows/macos.yml)
