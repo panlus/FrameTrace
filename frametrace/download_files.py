@@ -102,3 +102,35 @@ def publish_media(source, directory, info, task_id):
         except FileExistsError:
             continue
     raise FileExistsError('Too many filename collisions')
+
+
+def recycle_media(path: Path) -> None:
+    """Request the OS trash operation for one verified local media file, never retry as unlink."""
+    import subprocess
+    import sys
+
+    if not path.is_absolute() or not media_file(path):
+        raise ValueError("视频文件已变更，请重新确认。")
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes as w
+
+        class FileOperation(ctypes.Structure):
+            _fields_ = [("hwnd", w.HWND), ("wFunc", w.UINT), ("pFrom", w.LPCWSTR),
+                        ("pTo", w.LPCWSTR), ("fFlags", w.WORD), ("aborted", w.BOOL),
+                        ("mappings", w.LPVOID), ("progress", w.LPCWSTR)]
+
+        # SHFileOperationW requires a double-NUL-terminated absolute path list.
+        # FO_DELETE with ALLOWUNDO, SILENT, NOCONFIRMATION and NOERRORUI.
+        names = ctypes.create_unicode_buffer(str(path) + "\0")
+        op = FileOperation(None, 3, ctypes.cast(names, w.LPCWSTR), None, 0x40 | 4 | 16 | 0x400)
+        if ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op)) or op.aborted:
+            raise OSError("系统未完成删除。")
+    elif sys.platform == "darwin":
+        script = 'on run argv\n tell application "Finder" to delete (POSIX file (item 1 of argv) as alias)\nend run'
+        subprocess.run(["/usr/bin/osascript", "-e", script, str(path)], check=True,
+                       timeout=60, capture_output=True)
+    else:
+        subprocess.run(["gio", "trash", "--", str(path)], check=True, timeout=60, capture_output=True)
+    if path.exists():
+        raise OSError("文件仍在原处。")

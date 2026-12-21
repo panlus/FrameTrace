@@ -70,6 +70,9 @@ def _transcription_tools(python: Path | None, sites: list[Path]) -> tuple[bool, 
     return whisper, whisper and all(any((sp / entry).is_file() for sp in sites) for entry in _VOCAL_FILES)
 
 
+PROGRESS_PREFIX = "FRAMETRACE_TR_PROGRESS:"
+
+
 def transcribe_capabilities(workspace: Path | None = None, *, ffmpeg: Path | None = None) -> dict:
     """Fast filesystem-only capability probe (safe for GET /api/health and unit tests)."""
     root = (workspace or Path(__file__).resolve().parents[1]).resolve()
@@ -80,10 +83,39 @@ def transcribe_capabilities(workspace: Path | None = None, *, ffmpeg: Path | Non
     ffmpeg_ready = bool(ffmpeg_path and ffprobe_path)
     return {
         "ffmpeg": ffmpeg_ready,
+        "ffmpeg_bin": bool(ffmpeg_path),
+        "ffprobe": bool(ffprobe_path),
+        "venv_stale": bool(DouyinAPI._venv_stale_hint(root / "tools/analysis/.venv")),
         "faster_whisper": has_fw,
         "vocal_separation": has_sep,
         "transcribe": ffmpeg_ready and has_fw,
     }
+
+
+def transcribe_missing_message(caps: dict, *, workspace: Path, mode: str = "speech") -> str:
+    """Return a specific, actionable Chinese diagnostic message for missing transcription deps."""
+    has_ffmpeg_bin = bool(caps.get("ffmpeg_bin", caps.get("ffmpeg")))
+    has_ffprobe = bool(caps.get("ffprobe", caps.get("ffmpeg")))
+    if not has_ffmpeg_bin and not has_ffprobe:
+        return "未检测到 FFmpeg 与 FFprobe，转录暂不可用。"
+    if not has_ffmpeg_bin:
+        return "未检测到 FFmpeg，无法解码音轨。"
+    if not has_ffprobe:
+        return "已检测到 FFmpeg，但缺少配套的 FFprobe（用于读取音轨信息）。请安装完整版 FFmpeg 或将 ffprobe 放入 tools/ 目录。"
+    venv_dir = Path(workspace) / "tools/analysis/.venv"
+    stale = DouyinAPI._venv_stale_hint(venv_dir)
+    if stale or caps.get("venv_stale"):
+        return "本地 AI 运行环境（tools/analysis/.venv）来自其他设备或原 Python 已失效，请前往「设置 → 本地分析环境」点击修复。"
+    if not venv_dir.is_dir():
+        return "FFmpeg 已就绪，但尚未初始化本地 AI 分析环境（tools/analysis/.venv）。请前往「设置 → 本地分析环境」一键安装。"
+    if not caps.get("faster_whisper"):
+        return "本地 AI 环境缺少 faster-whisper 语音转录组件，请前往「设置 → 本地分析环境」一键补齐。"
+    if mode == "vocal_sep" and not caps.get("vocal_separation"):
+        from .mac_app import ROOT, is_bundle
+        if is_bundle(ROOT):
+            return "人声分离依赖不完整，请在「设置 → 本地分析环境」修复，或切换为普通转录。"
+        return "人声分离依赖不完整，请前往「设置 → 本地分析环境」补齐，或切换为普通转录。"
+    return "语音转录环境未就绪，请前往「设置 → 本地分析环境」检查。"
 
 
 def _validate_language(language: object) -> str | None:
@@ -133,11 +165,13 @@ def run_transcribe_worker(media_path: Path, *, workspace: Path,
                           language: str | None = None,
                           device: str = "auto",
                           vocal_model: str | None = None,
+                          download_source: str = "auto",
                           work_dir: Path | None = None,
                           ffmpeg: Path | None = None,
                           analysis_python: Path | None = None,
                           analysis_site_packages: list[Path] | None = None,
                           timeout: float = TRANSCRIBE_TIMEOUT,
+                          on_phase=None,
                           cancel_check=None,
                           on_process=None) -> dict:
     """Invoke frametrace/transcribe_worker.py inside the isolated Python 3.12 analysis venv."""
@@ -197,19 +231,35 @@ def run_transcribe_worker(media_path: Path, *, workspace: Path,
         "language": language,
         "device": device,
         "vocal_model": vocal_model,
+        "download_source": download_source,
         "whisper_cache_dir": str(whisper_cache),
         "separator_cache_dir": str(separator_cache),
         "work_dir": str(work_dir) if work_dir else None,
         "ffmpeg_path": str(ffmpeg) if ffmpeg else None,
     }
+
+    def handle_stderr_line(line: str) -> None:
+        if on_phase is None or not line.startswith(PROGRESS_PREFIX):
+            return
+        raw = line[len(PROGRESS_PREFIX):].strip()
+        if not raw or len(raw) > 8192:
+            return
+        try:
+            event = json.loads(raw)
+        except ValueError:
+            return
+        if isinstance(event, dict) and isinstance(event.get("phase"), str):
+            on_phase(event["phase"], event)
+
     code, stdout, stderr = _run_owned_subprocess(
-        [str(analysis_python), "-B", str(worker_script)],
+        [str(analysis_python), "-u", "-B", str(worker_script)],
         cwd=workspace,
         env=env,
         stdin_data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
         timeout=timeout,
         cancel_check=cancel_check,
         on_process=on_process,
+        on_stderr_line=handle_stderr_line if on_phase is not None else None,
     )
     try:
         document = json.loads(stdout.decode("utf-8"))
@@ -238,6 +288,7 @@ def transcribe_video(media_path: Path, *,
                      language: str | None = None,
                      device: str = "auto",
                      vocal_model: str | None = None,
+                     download_source: str = "auto",
                      work_dir: Path | None = None,
                      on_phase=None,
                      cancel_check=None,
@@ -299,10 +350,12 @@ def transcribe_video(media_path: Path, *,
         language=language,
         device=device,
         vocal_model=vocal_model,
+        download_source=download_source,
         work_dir=work_dir,
         ffmpeg=ffmpeg_path,
         analysis_python=analysis_python,
         analysis_site_packages=analysis_site_packages,
+        on_phase=on_phase,
         cancel_check=cancel_check,
         on_process=on_process,
     )
@@ -324,8 +377,14 @@ def transcribe_video(media_path: Path, *,
         "vocal_separated": bool(worker_out.get("vocal_separated")),
         "vocal_model": worker_out.get("vocal_model"),
         "fallback_reason": worker_out.get("fallback_reason"),
+        "model_downloaded": bool(worker_out.get("model_downloaded")),
+        "download_source_used": worker_out.get("download_source_used"),
+        "elapsed_model_download_seconds": worker_out.get("elapsed_model_download_seconds"),
+        "elapsed_model_load_seconds": worker_out.get("elapsed_model_load_seconds"),
+        "elapsed_audio_decode_seconds": worker_out.get("elapsed_audio_decode_seconds"),
         "elapsed_separate_seconds": worker_out.get("elapsed_separate_seconds"),
         "elapsed_transcribe_seconds": worker_out.get("elapsed_transcribe_seconds"),
+        "vad_retry_used": bool(worker_out.get("vad_retry_used")),
         "filtered_hallucinations": worker_out.get("filtered_hallucinations", 0),
     }
     return {
@@ -375,6 +434,9 @@ class TranscribeManager:
             has_fw, has_sep = _transcription_tools(self.analysis_python, self.analysis_site_packages)
             return {
                 "ffmpeg": ffmpeg_ready,
+                "ffmpeg_bin": bool(ffmpeg_path),
+                "ffprobe": bool(ffprobe_path),
+                "venv_stale": bool(DouyinAPI._venv_stale_hint(self.workspace / "tools/analysis/.venv")),
                 "faster_whisper": has_fw,
                 "vocal_separation": has_sep,
                 "transcribe": ffmpeg_ready and has_fw,
@@ -412,16 +474,8 @@ class TranscribeManager:
         _, download_record, media_path = resolved
 
         caps = self.capabilities()
-        if not caps["ffmpeg"]:
-            raise TranscribeError("未检测到 FFmpeg/FFprobe，转录暂不可用。", "tool_missing")
-        if not caps["faster_whisper"]:
-            raise TranscribeError("未检测到 faster-whisper（tools/analysis/.venv），转录暂不可用。", "tool_missing")
-        if mode == "vocal_sep" and not caps["vocal_separation"]:
-            from .mac_app import ROOT, is_bundle
-            if is_bundle(ROOT):
-                raise TranscribeError("人声分离依赖不完整，请在菜单栏选择「安装或修复本地 AI…」，或切换为普通转录。", "tool_missing")
-            setup = "setup-local-ai.cmd" if os.name == "nt" else "setup-macos.command（本地 AI 选 y）"
-            raise TranscribeError(f"人声分离依赖不完整，请重跑 {setup} 补装，或切换为普通转录。", "tool_missing")
+        if not caps["ffmpeg"] or not caps["faster_whisper"] or (mode == "vocal_sep" and not caps["vocal_separation"]):
+            raise TranscribeError(transcribe_missing_message(caps, workspace=self.workspace, mode=mode), "tool_missing")
 
         current_sha = compute_media_sha256(media_path)
         existing = self.store.get_transcript_summary(bookmark_id)

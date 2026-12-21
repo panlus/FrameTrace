@@ -81,7 +81,7 @@ class MigrationTests(unittest.TestCase):
         segments = self.inspect("SELECT * FROM segments")
         store = LibraryStore(self.path)
         item = store.get(17)
-        self.assertEqual(self.inspect("PRAGMA user_version"), [(10,)])
+        self.assertEqual(self.inspect("PRAGMA user_version"), [(12,)])
         self.assertEqual(self.inspect("SELECT * FROM bookmarks")[0][:12], before[0])
         self.assertEqual(self.inspect("SELECT * FROM segments"), segments)
         self.assertIsNone(item["folder_id"])
@@ -102,7 +102,7 @@ class MigrationTests(unittest.TestCase):
         store.update(17, {"folder_id": folder["id"]})
         for _ in range(3):
             store = LibraryStore(self.path)
-        self.assertEqual(self.inspect("PRAGMA user_version"), [(10,)])
+        self.assertEqual(self.inspect("PRAGMA user_version"), [(12,)])
         self.assertEqual(store.list()["total"], 1)
         self.assertEqual(store.get(17)["folder_id"], folder["id"])
         self.assertEqual(len(store.list_folders()["items"]), 1)
@@ -136,7 +136,7 @@ class MigrationTests(unittest.TestCase):
         db.close()
         store = LibraryStore(self.path)
         self.assertEqual(store.get(17)["notes"], "preserve notes")
-        self.assertEqual(self.inspect("PRAGMA user_version"), [(10,)])
+        self.assertEqual(self.inspect("PRAGMA user_version"), [(12,)])
 
     def test_v03_folder_attributes_migration_preserves_every_existing_row(self):
         self.make_v02()
@@ -144,7 +144,7 @@ class MigrationTests(unittest.TestCase):
         before = {table: self.inspect(f"SELECT * FROM {table}") for table in tables}
         folders_before = self.inspect("SELECT * FROM folders")
         store = LibraryStore(self.path)
-        self.assertEqual(self.inspect("PRAGMA user_version"), [(10,)])
+        self.assertEqual(self.inspect("PRAGMA user_version"), [(12,)])
         for table in tables:
             self.assertEqual([row[:len(before[table][0])] for row in self.inspect(f"SELECT * FROM {table}")], before[table])
         self.assertEqual(self.inspect("SELECT id,name,created_at,updated_at FROM folders"), folders_before)
@@ -197,7 +197,7 @@ class MigrationTests(unittest.TestCase):
         store = LibraryStore(self.path)
         expected = {"Lighting": 1, "Straße": 1, "构图": 1, "测试": 1}
         self.assertEqual({tag["name"]: tag["count"] for tag in store.list_tags()["tags"]}, expected)
-        self.assertEqual(self.inspect("PRAGMA user_version"), [(10,)])
+        self.assertEqual(self.inspect("PRAGMA user_version"), [(12,)])
         for _ in range(2):
             self.assertEqual(LibraryStore(self.path).list_tags(), store.list_tags())
         for table in tables:
@@ -235,7 +235,7 @@ class MigrationTests(unittest.TestCase):
         for new_table in ("media_analyses", "shots", "keyframes"):
             self.assertEqual(self.inspect(f"SELECT name FROM sqlite_master WHERE name='{new_table}'"), [])
         store = LibraryStore(self.path)
-        self.assertEqual(self.inspect("PRAGMA user_version"), [(10,)])
+        self.assertEqual(self.inspect("PRAGMA user_version"), [(12,)])
         for table in tables:
             self.assertEqual(self.inspect(f"SELECT * FROM {table}"), before[table])
         for new_table in ("media_analyses", "shots", "keyframes", "media_transcripts", "vision_observations", "analysis_reports"):
@@ -277,7 +277,7 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(self.inspect("PRAGMA user_version"), [(6,)])
         self.assertEqual(self.inspect("SELECT name FROM sqlite_master WHERE name='media_transcripts'"), [])
         store = LibraryStore(self.path)
-        self.assertEqual(self.inspect("PRAGMA user_version"), [(10,)])
+        self.assertEqual(self.inspect("PRAGMA user_version"), [(12,)])
         self.assertEqual(self.inspect("SELECT * FROM segments"), before_segments)
         self.assertIsNone(store.get_transcript(17))
 
@@ -296,7 +296,7 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(self.inspect("SELECT name FROM sqlite_master WHERE name='analysis_reports'"), [])
         self.assertEqual(self.inspect("SELECT name FROM sqlite_master WHERE name='vision_observations'"), [])
         store = LibraryStore(self.path)
-        self.assertEqual(self.inspect("PRAGMA user_version"), [(10,)])
+        self.assertEqual(self.inspect("PRAGMA user_version"), [(12,)])
         self.assertEqual(self.inspect("SELECT * FROM segments"), before_segments)
         self.assertEqual(store.list_reports(), [])
 
@@ -338,7 +338,7 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(self.inspect("SELECT name FROM sqlite_master WHERE name='search_docs'"), [])
 
         upgraded = LibraryStore(self.path)
-        self.assertEqual(self.inspect("PRAGMA user_version"), [(10,)])
+        self.assertEqual(self.inspect("PRAGMA user_version"), [(12,)])
         self.assertEqual(self.inspect("SELECT * FROM analysis_reports"), before_reports)
         self.assertEqual(self.inspect("SELECT * FROM segments"), before_segments)
         self.assertEqual(len(upgraded.search("preserve", scope="bookmarks")["results"]), 1)
@@ -356,7 +356,7 @@ class MigrationTests(unittest.TestCase):
             db.execute("DROP TABLE IF EXISTS download_links")
             db.execute("PRAGMA user_version=9")
         upgraded = LibraryStore(self.path)
-        self.assertEqual(self.inspect("PRAGMA user_version"), [(10,)])
+        self.assertEqual(self.inspect("PRAGMA user_version"), [(12,)])
         self.assertEqual(self.inspect("SELECT name FROM sqlite_master WHERE name='download_links'"), [("download_links",)])
         dl = upgraded.get_download(item["url"])
         self.assertIsNotNone(dl)

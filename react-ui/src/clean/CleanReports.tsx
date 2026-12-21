@@ -211,7 +211,7 @@ function ReportCardCover({
   fallbackUrl: string | null;
   title: string;
 }) {
-  const originalUrl = `/api/library/${bookmarkId}/thumbnail`;
+  const originalUrl = fallbackUrl || `/api/library/${bookmarkId}/thumbnail`;
   const [src, setSrc] = useState<string | null>(originalUrl);
   useEffect(() => { setSrc(originalUrl); }, [originalUrl]);
   if (!src) {
@@ -226,7 +226,7 @@ function ReportCardCover({
     referrerPolicy="no-referrer"
     className="h-full w-full object-cover"
     onError={() => {
-      if (src === originalUrl && fallbackUrl) setSrc(fallbackUrl);
+      if (src === fallbackUrl) setSrc(`/api/library/${bookmarkId}/thumbnail`);
       else setSrc(null);
     }}
   />;
@@ -339,6 +339,25 @@ function ReportDeckCard({
   </MediaCard>;
 }
 
+function reportDeletionMessage(removed: boolean, versions: number) {
+  if (versions > 1) return <>仅删除这个版本，保留其余 <strong className="font-bold text-primary">{versions - 1} 份报告</strong>及其配图。</>;
+  if (!removed) return <>保留<strong className="font-bold text-primary">视频收藏和可复用的分析缓存</strong>。</>;
+  return <>视频已移出收藏。删除<strong className="text-destructive">最后一份报告</strong>后，将清理剩余分析数据。</>;
+}
+
+export function matchTranscriptSegment(segments: TranscriptDetail['segments'], id?: number | null, start?: number | null) {
+  const byId = id != null ? segments.find(seg => seg.id === id) : undefined;
+  if (byId || start == null) return byId;
+  let best: (typeof segments)[number] | undefined;
+  let distance = 1.5;
+  for (const seg of segments) {
+    const delta = Math.abs(seg.start_seconds - start);
+    if (delta === 0) return seg;
+    if (delta < distance) { best = seg; distance = delta; }
+  }
+  return best;
+}
+
 export function CleanReports({
   bookmarks,
   folders = [],
@@ -401,6 +420,8 @@ export function CleanReports({
   const [highlightedChapterId, setHighlightedChapterId] = useState<string | null>(null);
   const [transcriptOpen, setTranscriptOpen] = useState(false);
   const [highlightedSegmentKey, setHighlightedSegmentKey] = useState<string | null>(null);
+  const highlightTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(highlightTimer.current), []);
   const transcriptRows = useRef(new Map<string, HTMLLIElement>());
   const transcriptDetailsRef = useRef<HTMLDetailsElement | null>(null);
 
@@ -541,46 +562,41 @@ export function CleanReports({
     if (focusTarget.chapterId) {
       const targetId = focusTarget.chapterId;
       const frame = requestAnimationFrame(() => {
+        window.clearTimeout(highlightTimer.current);
+        setHighlightedSegmentKey(null);
+        onConsumeFocus?.();
         const node = chapters.current.get(targetId);
         if (node) {
           node.scrollIntoView({ block: 'start', behavior: 'smooth' });
           node.focus({ preventScroll: true });
           setActive(targetId);
           setHighlightedChapterId(targetId);
+          highlightTimer.current = window.setTimeout(() => setHighlightedChapterId(null), 3400);
         }
       });
-      const timer = window.setTimeout(() => {
-        setHighlightedChapterId(current => current === targetId ? null : current);
-      }, 3400);
-      onConsumeFocus?.();
-      return () => { cancelAnimationFrame(frame); window.clearTimeout(timer); };
+      return () => cancelAnimationFrame(frame);
     }
     if (focusTarget.segmentId != null || focusTarget.startSeconds != null) {
       if (!transcript) return;
-      setTranscriptOpen(true);
-      const matchedSeg = (focusTarget.segmentId != null
-        ? transcript.segments.find(seg => seg.id === focusTarget.segmentId)
-        : undefined)
-        ?? (focusTarget.startSeconds != null
-          ? transcript.segments.find(seg => Math.abs(seg.start_seconds - focusTarget.startSeconds!) < 1.5)
-          : undefined);
+      if (!transcriptOpen) { setTranscriptOpen(true); return; }
+      const matchedSeg = matchTranscriptSegment(transcript.segments, focusTarget.segmentId, focusTarget.startSeconds);
       const segKey = matchedSeg ? String(matchedSeg.id ?? transcript.segments.indexOf(matchedSeg)) : null;
       const frame = requestAnimationFrame(() => {
+        window.clearTimeout(highlightTimer.current);
+        setHighlightedChapterId(null);
+        onConsumeFocus?.();
         if (segKey) {
           const row = transcriptRows.current.get(segKey);
-          row?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+          row?.scrollIntoView({ block: 'center', behavior: 'instant' });
           setHighlightedSegmentKey(segKey);
+          highlightTimer.current = window.setTimeout(() => setHighlightedSegmentKey(null), 3600);
         } else {
           transcriptDetailsRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' });
         }
       });
-      const timer = window.setTimeout(() => {
-        setHighlightedSegmentKey(current => current === segKey ? null : current);
-      }, 3600);
-      onConsumeFocus?.();
-      return () => { cancelAnimationFrame(frame); window.clearTimeout(timer); };
+      return () => cancelAnimationFrame(frame);
     }
-  }, [focusTarget, realReport, transcript, onConsumeFocus]);
+  }, [focusTarget, realReport, transcript, transcriptOpen, onConsumeFocus]);
 
   async function printReport() {
     const page = reader.current;
@@ -629,11 +645,12 @@ export function CleanReports({
     setDeleting(true);
     try {
       const target = deletingTarget;
-      await api.deleteReport(target.id);
+      const { warnings } = await api.deleteReport(target.id);
       setDeletingTarget(null);
       setLocalRev(current => current + 1);
       onReportsChanged?.();
-      notify?.('已删除该份分析报告。', 'success');
+      if (warnings.length) notify?.(warnings.join(' '), 'error');
+      else notify?.('已删除该份分析报告。', 'success');
       if (target.fromReader) onSelect(null);
     } catch (reason) {
       notify?.(errorMessage(reason), 'error');
@@ -642,8 +659,14 @@ export function CleanReports({
     }
   }
 
+  const deletingReport = deletingTarget && (realReports.find(item => item.id === deletingTarget.id)
+    ?? (realReport?.id === deletingTarget.id ? realReport : null));
+  const deletingVersions = deletingReport && (listVersions.get(deletingReport.id)?.total
+    ?? siblings.filter(item => item.bookmark_id === deletingReport.bookmark_id).length);
   const deleteDialog = <AnimatePresence initial={false}>{deletingTarget && <CleanDialog title="删除分析报告" compact busy={deleting} onClose={() => setDeletingTarget(null)}>
-    <p className="m-0 text-sm text-muted-foreground">确定删除「{deletingTarget.title}」吗？视频收藏、镜头关键帧与其他版本的分析报告均不受影响。</p>
+    <p className="m-0 text-sm text-muted-foreground">确定删除「<strong className="font-bold text-primary">{deletingTarget.title}</strong>」吗？<br />
+      {deletingReport && reportDeletionMessage(deletingReport.bookmark_removed ?? !bookmarkMap.has(deletingReport.bookmark_id), deletingVersions ?? 0)}
+      <br />不会删除本地视频文件。</p>
     <footer className="clean-dialog-actions flex flex-wrap items-center justify-end gap-3 border-t border-border pt-4">
       <Button className="clean-control rounded-lg" type="button" variant="outline" disabled={deleting} onClick={() => setDeletingTarget(null)}>取消</Button>
       <Button className="clean-danger-btn rounded-lg px-4" type="button" variant="destructive" disabled={deleting} onClick={() => void handleConfirmDelete()}>确认删除</Button>
@@ -785,6 +808,7 @@ export function CleanReports({
             })}
             {switchingVersion && <span role="status" className="text-xs text-muted-foreground">切换中…</span>}
           </div>}
+          <p className="break-words text-sm text-muted-foreground">{[realReport.bookmark_source, realReport.bookmark_author, realReport.bookmark_title].filter(Boolean).join(' · ')}</p>
           <p>{realReport.abstract}</p>
           <details className="clean-report-facts" aria-label="视频技术参数">
             <summary>
@@ -804,6 +828,11 @@ export function CleanReports({
               {facts?.native_video_used ? <span>画面输入：原生音视频流</span> : (facts?.model_options?.vision_mode_requested === 'native_video' ? <span>画面输入：关键帧序列（已从原生视频流回退）</span> : null)}
               {effortText && <span>思考深度：{effortText}</span>}
               {usageSummary && <span>用量：{usageSummary}</span>}
+              {facts?.timings && (facts.timings.preprocess_seconds != null || facts.timings.transcribe_stage_seconds != null || facts.timings.total_before_analyze_seconds != null) && <span>耗时：{[
+                facts.timings.preprocess_seconds != null ? `切镜 ${facts.timings.preprocess_seconds}s` : '',
+                facts.timings.transcribe_stage_seconds != null ? `转录 ${facts.timings.transcribe_stage_seconds}s${facts.timings.transcribe_device === 'cpu' ? ' (CPU)' : facts.timings.transcribe_device === 'cuda' ? ' (GPU)' : ''}` : '',
+                facts.timings.model_download_seconds ? `下载模型 ${facts.timings.model_download_seconds}s` : '',
+              ].filter(Boolean).join(' · ')}</span>}
             </div>
           </details>
           {realReport.suggested_tags.length > 0 && <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground" role="group" aria-label="AI 建议标签">

@@ -34,6 +34,7 @@ from .preprocess import (
     PreprocessError,
     _publish_staging_dir,
     detector_matches,
+    preprocess_missing_message,
     preprocess_video,
 )
 from .storage import LibraryStore, compute_media_sha256
@@ -53,6 +54,15 @@ PIPELINE_TRANSCRIBE_MODES = ("auto",) + ALLOWED_MODES + ("none",)
 MIN_FRAME_WIDTH = 640
 MAX_FRAME_WIDTH = 2560
 MAX_ERROR_LOG_BYTES = 256 * 1024
+
+
+def _fmt_mmss(seconds: float | int | None) -> str:
+    if seconds is None or not isinstance(seconds, (int, float)) or not math.isfinite(seconds) or seconds < 0:
+        return "00:00"
+    total = int(round(seconds))
+    mins, secs = divmod(total, 60)
+    hrs, mins = divmod(mins, 60)
+    return f"{hrs:02d}:{mins:02d}:{secs:02d}" if hrs > 0 else f"{mins:02d}:{secs:02d}"
 
 
 def _prep_interval_ok(existing_prep: dict | None, requested_interval: float) -> bool:
@@ -86,7 +96,8 @@ class PipelineManager:
     """Orchestrates M2 -> M3 -> M4 for a downloaded bookmark with stage reuse & cancellation."""
 
     def __init__(self, data_dir: Path, store: LibraryStore, provider_store: AIProviderStore,
-                 preprocess_mgr, transcribe_mgr, workspace: Path):
+                 preprocess_mgr, transcribe_mgr, workspace: Path, *, local_ai_mgr=None,
+                 coord_lock: threading.RLock | None = None):
         self.data_dir = checked_path(data_dir)
         self.analysis_dir = store.analysis_directory
         self.staging_preprocess = self.data_dir / ".frametrace-analysis-staging"
@@ -95,7 +106,9 @@ class PipelineManager:
         self.provider_store = provider_store
         self.preprocess_mgr = preprocess_mgr
         self.transcribe_mgr = transcribe_mgr
+        self.local_ai_mgr = local_ai_mgr
         self.workspace = Path(workspace).resolve()
+        self._coord_lock = coord_lock if coord_lock is not None else threading.RLock()
         self._tasks: dict[str, dict] = {}
         self._lock = threading.Lock()
         self._slots = threading.BoundedSemaphore(4)
@@ -210,12 +223,14 @@ class PipelineManager:
         )
         if need_prep:
             pcaps = self.preprocess_mgr.capabilities()
-            if not pcaps["preprocess"]:
-                raise PipelineError("本地镜头切分环境（FFmpeg / tools/analysis/.venv）未就绪。", "tool_missing")
+            if (
+                not pcaps["preprocess"]
+                or (detector == "transnetv2" and not pcaps.get("transnetv2"))
+                or (detector.startswith("pyscenedetect") and not pcaps.get("pyscenedetect"))
+            ):
+                raise PipelineError(preprocess_missing_message(pcaps, workspace=self.workspace, detector=detector), "tool_missing")
 
-        if not self._slots.acquire(blocking=False):
-            raise PipelineError("同时进行的深度分析任务已达上限（4 个），请等待其中一个完成后再启动。", "busy")
-
+        # Atomically check local AI setup state and register this analysis task under coord_lock.
         effective_model = opts["model"] or provider["model"]
         task_id = uuid.uuid4().hex
         now = datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -235,35 +250,41 @@ class PipelineManager:
             "transcribe_language": tr_lang or "",
             "report_id": None,
             "steps": {"preprocess": "pending", "transcribe": "pending", "analyze": "pending"},
+            "timings": {},
             "warnings": [],
             "message": f"排队中，准备使用「{provider['name']} / {effective_model}」执行深度分析。",
             "created_at": now,
         }
-        with self._lock:
-            if self._closing:
-                self._slots.release()
-                raise PipelineError("服务正在停止，无法创建新任务。", "closing")
-            if len(self._tasks) >= 100:
-                for key, item in list(self._tasks.items()):
-                    if key not in self._workers and item["status"] in ("completed", "failed", "cancelled"):
-                        del self._tasks[key]
-                        break
-            self._tasks[task_id] = task
-            worker = threading.Thread(
-                target=self._run,
-                args=(
-                    task_id, bookmark_id, bookmark["created_at"], bookmark["url"],
-                    download_record, media_path, current_media_sha,
-                    provider["id"], vision_provider_id, detector, req_interval, req_width,
-                    transcribe_mode, transcribe_model, tr_lang,
-                    opts, force_preprocess, force_transcribe,
-                ),
-                daemon=True,
-                name="pipeline-" + task_id[:8],
-            )
-            self._workers[task_id] = worker
-            worker.start()
-            return dict(task)
+        with self._coord_lock:
+            if self.local_ai_mgr is not None and hasattr(self.local_ai_mgr, "is_setup_busy") and self.local_ai_mgr.is_setup_busy():
+                raise PipelineError("本地 AI 环境正在安装或修复，请等待完成后再启动深度分析。", "busy")
+            if not self._slots.acquire(blocking=False):
+                raise PipelineError("同时进行的深度分析任务已达上限（4 个），请等待其中一个完成后再启动。", "busy")
+            with self._lock:
+                if self._closing:
+                    self._slots.release()
+                    raise PipelineError("服务正在停止，无法创建新任务。", "closing")
+                if len(self._tasks) >= 100:
+                    for key, item in list(self._tasks.items()):
+                        if key not in self._workers and item["status"] in ("completed", "failed", "cancelled"):
+                            del self._tasks[key]
+                            break
+                self._tasks[task_id] = task
+                worker = threading.Thread(
+                    target=self._run,
+                    args=(
+                        task_id, bookmark_id, bookmark["created_at"], bookmark["url"],
+                        download_record, media_path, current_media_sha,
+                        provider["id"], vision_provider_id, detector, req_interval, req_width,
+                        transcribe_mode, transcribe_model, tr_lang,
+                        opts, force_preprocess, force_transcribe,
+                    ),
+                    daemon=True,
+                    name="pipeline-" + task_id[:8],
+                )
+                self._workers[task_id] = worker
+                worker.start()
+                return dict(task)
 
     def cancel_for_bookmark(self, bookmark_id: int) -> None:
         procs: list[subprocess.Popen] = []
@@ -376,6 +397,29 @@ class PipelineManager:
         except OSError:
             pass
 
+    def _log_timings(self, *, task_id: str, bookmark_id: int, status: str, timings: dict) -> None:
+        """Append one compact, secret-free stage timing record to data/analysis_timings.log."""
+        try:
+            log_path = self.data_dir / "analysis_timings.log"
+            checked_path(self.data_dir)
+            if not log_path.resolve().is_relative_to(self.workspace):
+                return
+            if log_path.exists() and log_path.stat().st_size > MAX_ERROR_LOG_BYTES:
+                tail = log_path.read_bytes()[-MAX_ERROR_LOG_BYTES // 2:]
+                nl = tail.find(b"\n")
+                log_path.write_bytes(tail[nl + 1:] if nl != -1 else tail)
+            entry = {
+                "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "task_id": task_id,
+                "bookmark_id": bookmark_id,
+                "status": status,
+                **timings,
+            }
+            with log_path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
+
     def _run(self, task_id: str, bookmark_id: int, bm_created_at: str, bm_url: str,
              download_record: dict, media_path: Path, current_media_sha: str,
              provider_id: str, vision_provider_id: str | None, detector: str,
@@ -387,6 +431,8 @@ class PipelineManager:
         prep_staging: Path | None = None
         tr_staging: Path | None = None
         warnings: list[str] = []
+        timings: dict = {}
+        final_status = "failed"
         try:
             self._update(task_id, status="running", phase="preprocessing", percent=5, message="步骤 1/3：检查或切分视频镜头与关键帧…")
 
@@ -421,8 +467,13 @@ class PipelineManager:
                 return None
 
             # --- Stage 1: M2 Preprocess (serialize local GPU/CPU only when compute is needed) ---
+            media_has_audio: bool | None = None
+            media_duration: float = 0.0
             reusable_prep = _prep_reusable()
             if reusable_prep is not None:
+                if "has_audio" in reusable_prep and reusable_prep.get("has_audio") is not None:
+                    media_has_audio = bool(reusable_prep["has_audio"])
+                media_duration = float(reusable_prep.get("duration_seconds") or 0.0)
                 self._set_step(task_id, "preprocess", "reused")
                 self._update(task_id, percent=35, message=f"步骤 1/3：已复用现有镜头切分（{reusable_prep['shot_count']} 镜头 / {reusable_prep['frame_count']} 帧）。")
             else:
@@ -431,6 +482,9 @@ class PipelineManager:
                     self._update(task_id, status="running", phase="preprocessing", percent=8, message="步骤 1/3：正在切分视频镜头与关键帧…")
                     reusable_prep = _prep_reusable()
                     if reusable_prep is not None:
+                        if "has_audio" in reusable_prep and reusable_prep.get("has_audio") is not None:
+                            media_has_audio = bool(reusable_prep["has_audio"])
+                        media_duration = float(reusable_prep.get("duration_seconds") or 0.0)
                         self._set_step(task_id, "preprocess", "reused")
                         self._update(task_id, percent=35, message=f"步骤 1/3：已复用现有镜头切分（{reusable_prep['shot_count']} 镜头 / {reusable_prep['frame_count']} 帧）。")
                     else:
@@ -451,6 +505,7 @@ class PipelineManager:
                                 pct = 20 + int(15 * min(done, total) / max(1, total))
                                 self._update(task_id, phase="preprocessing", percent=pct, message=f"步骤 1/3：正在提取代表关键帧（{done}/{total}）…")
 
+                        prep_t0 = self._clock()
                         prep_res = preprocess_video(
                             media_path,
                             prep_staging,
@@ -466,6 +521,7 @@ class PipelineManager:
                             cancel_check=lambda: self._check_abort(task_id, deadline),
                             on_process=lambda p: self._set_process(task_id, p),
                         )
+                        timings["preprocess_seconds"] = round(max(0.0, self._clock() - prep_t0), 2)
                         self._check_abort(task_id, deadline)
                         self.analysis_dir.mkdir(parents=True, exist_ok=True)
                         _publish_staging_dir(prep_staging, final_dir, self.analysis_dir)
@@ -491,8 +547,11 @@ class PipelineManager:
                             self.store._remove_analysis_dir(final_dir)
                             raise
                         self.store.cleanup_unreferenced_analysis_runs(bookmark_id)
+                        if "has_audio" in prep_res and prep_res.get("has_audio") is not None:
+                            media_has_audio = bool(prep_res["has_audio"])
+                        media_duration = float(prep_res.get("duration_seconds") or 0.0)
                         self._set_step(task_id, "preprocess", "completed")
-                        self._update(task_id, percent=35, message=f"步骤 1/3：镜头切分完成（{prep_res['shot_count']} 镜头 / {prep_res['frame_count']} 帧）。")
+                        self._update(task_id, percent=35, timings=dict(timings), message=f"步骤 1/3：镜头切分完成（{prep_res['shot_count']} 镜头 / {prep_res['frame_count']} 帧）。")
                 finally:
                     self._gpu_lock.release()
 
@@ -527,6 +586,33 @@ class PipelineManager:
                     transcript_usable = True
                     self._set_step(task_id, "transcribe", "reused")
                     self._update(task_id, phase="transcribing", percent=65, message="步骤 2/3：已复用现有语音/歌词转录结果。")
+                elif media_has_audio is False:
+                    self.store.save_transcript(bookmark_id, {
+                        "download_task_id": download_record["id"],
+                        "media_relpath": download_record["files"][0],
+                        "media_sha256": current_media_sha,
+                        "duration_seconds": media_duration,
+                        "has_audio": False,
+                        "status": "skipped_no_audio",
+                        "language": "",
+                        "language_probability": None,
+                        "engine": "faster-whisper",
+                        "model": transcribe_model,
+                        "mode": effective_tr_mode,
+                        "device": "none",
+                        "compute_type": "",
+                        "config": {
+                            "requested_mode": effective_tr_mode,
+                            "requested_model": transcribe_model,
+                            "requested_language": transcribe_language,
+                            "skip_reason": "no_audio_stream",
+                        },
+                        "segments": [],
+                    }, expected_created_at=bm_created_at, expected_url=bm_url)
+                    transcript_usable = True
+                    transcript_reason = "skipped_no_audio"
+                    self._set_step(task_id, "transcribe", "skipped_no_audio")
+                    self._update(task_id, phase="transcribing", percent=65, message="步骤 2/3：视频无音轨，已跳过语音转录并继续视觉分析。")
                 else:
                     tcaps = self.transcribe_mgr.capabilities()
                     if not tcaps["transcribe"] or (effective_tr_mode == "vocal_sep" and not tcaps["vocal_separation"]):
@@ -534,73 +620,175 @@ class PipelineManager:
                         warnings.append("语音转录组件不可用，已跳过转录并仅基于镜头与关键帧继续分析。")
                         self._update(task_id, phase="transcribing", percent=65, warnings=list(warnings), message="步骤 2/3：语音转录环境未就绪，已跳过并继续视觉分析。")
                     else:
-                        self._acquire_gpu(task_id, deadline, "排队等待本地显卡完成另一视频的语音转录…")
-                        try:
-                            self._update(task_id, status="running", phase="transcribing", percent=40, message="步骤 2/3：准备执行语音/歌词转录…")
-                            reusable_tr = _tr_reusable()
-                            if reusable_tr is not None:
-                                transcript_usable = True
-                                self._set_step(task_id, "transcribe", "reused")
-                                self._update(task_id, phase="transcribing", percent=65, message="步骤 2/3：已复用现有语音/歌词转录结果。")
+                        dl_source = self.local_ai_mgr.get_download_source() if self.local_ai_mgr is not None else "auto"
+                        pre_dl_seconds = 0.0
+                        pre_dl_source: str | None = None
+                        skip_after_dl_failure = False
+
+                        def _emit_dl_progress(info: dict) -> None:
+                            custom_msg = info.get("message")
+                            raw_pct = info.get("percent")
+                            dl_pct = float(raw_pct) if isinstance(raw_pct, (int, float)) and math.isfinite(raw_pct) else None
+                            mapped = 41 + int(8 * min(100.0, max(0.0, dl_pct)) / 100.0) if dl_pct is not None else 42
+                            if custom_msg:
+                                msg = f"步骤 2/3：{custom_msg}"
                             else:
-                                self._set_step(task_id, "transcribe", "running")
-                                checked_path(self.staging_transcribe)
-                                self.staging_transcribe.mkdir(parents=True, exist_ok=True)
-                                tr_staging = self.staging_transcribe / task_id
-                                tr_staging.mkdir(parents=True, exist_ok=False)
+                                src_name = {"modelscope": "魔搭社区", "hf_mirror": "HF 镜像", "huggingface": "Hugging Face", "auto": "自动源"}.get(str(info.get("source") or ""), str(info.get("source") or ""))
+                                pct_txt = f" {dl_pct:.0f}%" if dl_pct is not None else ""
+                                spd = info.get("speed_bps")
+                                spd_txt = f" · {spd / 1048576:.1f} MiB/s" if isinstance(spd, (int, float)) and spd > 0 else ""
+                                msg = f"步骤 2/3：首次使用，正在下载语音模型（{src_name}{pct_txt}{spd_txt}）…"
+                            self._update(task_id, phase="transcribing", percent=mapped, message=msg)
 
-                                def on_tr_phase(phase: str, _info: dict):
-                                    if phase == "separating":
-                                        self._update(task_id, phase="transcribing", percent=45, message="步骤 2/3：正在用 GPU 分离 MV 人声轨…")
-                                    elif phase == "transcribing":
-                                        self._update(task_id, phase="transcribing", percent=55, message="步骤 2/3：正在执行语音/歌词转录…")
+                        # Download large-v3-turbo BEFORE acquiring GPU slot and OUTSIDE the 30-min
+                        # transcribe subprocess timeout / 60-min pipeline total timeout so slow networks
+                        # (e.g., 512 KiB/s -> ~52 min) do not abort an active model download.
+                        if self.local_ai_mgr is not None and hasattr(self.local_ai_mgr, "ensure_whisper_model"):
+                            self._update(task_id, status="running", phase="transcribing", percent=40, message="步骤 2/3：检查语音模型缓存…")
+                            dl_wall_t0 = self._clock()
+                            try:
+                                _, used_src, dl_elapsed = self.local_ai_mgr.ensure_whisper_model(
+                                    model=transcribe_model,
+                                    source=dl_source,
+                                    on_progress=_emit_dl_progress,
+                                    cancel_check=lambda: self._check_abort(task_id, math.inf),
+                                )
+                            except ToolError as exc:
+                                if exc.code == "cancelled":
+                                    raise PipelineError(str(exc), "cancelled") from exc
+                                skip_after_dl_failure = True
+                                transcript_reason = "failed"
+                                self._set_step(task_id, "transcribe", "skipped")
+                                warnings.append(f"语音模型下载失败，已跳过语音转录并继续视觉分析：{exc}")
+                                self._update(task_id, phase="transcribing", percent=65, warnings=list(warnings), message="步骤 2/3：语音模型下载失败，已跳过语音转录并继续视觉分析。")
+                            except Exception as exc:
+                                skip_after_dl_failure = True
+                                transcript_reason = "failed"
+                                self._set_step(task_id, "transcribe", "skipped")
+                                warnings.append(f"语音模型下载失败，已跳过语音转录并继续视觉分析：{exc}")
+                                self._update(task_id, phase="transcribing", percent=65, warnings=list(warnings), message="步骤 2/3：语音模型下载失败，已跳过语音转录并继续视觉分析。")
+                            else:
+                                if used_src not in ("cached", "skipped"):
+                                    pre_dl_seconds = dl_elapsed or round(max(0.0, self._clock() - dl_wall_t0), 3)
+                                    pre_dl_source = used_src
+                                    timings["model_download_seconds"] = pre_dl_seconds
+                                    timings["download_source_used"] = used_src
+                            finally:
+                                dl_wall = max(0.0, self._clock() - dl_wall_t0)
+                                deadline += dl_wall
 
-                                try:
-                                    tr_res = transcribe_video(
-                                        media_path,
-                                        workspace=self.workspace,
-                                        ffmpeg=self.transcribe_mgr.ffmpeg,
-                                        analysis_python=self.transcribe_mgr.analysis_python,
-                                        analysis_site_packages=self.transcribe_mgr.analysis_site_packages,
-                                        mode=effective_tr_mode,
-                                        model=transcribe_model,
-                                        language=transcribe_language,
-                                        work_dir=tr_staging,
-                                        on_phase=on_tr_phase,
-                                        cancel_check=lambda: self._check_abort(task_id, deadline),
-                                        on_process=lambda p: self._set_process(task_id, p),
-                                    )
-                                    self._check_abort(task_id, deadline)
-                                    self.store.save_transcript(bookmark_id, {
-                                        "download_task_id": download_record["id"],
-                                        "media_relpath": download_record["files"][0],
-                                        "media_sha256": tr_res["media_sha256"],
-                                        "duration_seconds": tr_res["duration_seconds"],
-                                        "has_audio": tr_res["has_audio"],
-                                        "status": tr_res["status"],
-                                        "language": tr_res["language"],
-                                        "language_probability": tr_res["language_probability"],
-                                        "engine": tr_res["engine"],
-                                        "model": tr_res["model"],
-                                        "mode": tr_res["mode"],
-                                        "device": tr_res["device"],
-                                        "compute_type": tr_res["compute_type"],
-                                        "config": tr_res["config"],
-                                        "segments": tr_res["segments"],
-                                    }, expected_created_at=bm_created_at, expected_url=bm_url)
+                        if skip_after_dl_failure:
+                            self._check_abort(task_id, deadline)
+                        else:
+                            self._acquire_gpu(task_id, deadline, "排队等待本地显卡完成另一视频的语音转录…")
+                            try:
+                                self._update(task_id, status="running", phase="transcribing", percent=40, message="步骤 2/3：准备执行语音/歌词转录…")
+                                reusable_tr = _tr_reusable()
+                                if reusable_tr is not None:
                                     transcript_usable = True
-                                    self._set_step(task_id, "transcribe", tr_res["status"])
-                                    self._update(task_id, percent=65, message="步骤 2/3：语音/歌词转录阶段完成。")
-                                except (TranscribeError, PreprocessError) as exc:
-                                    if exc.code == "cancelled":
-                                        raise
-                                    # Preserve M2 results and continue visual analysis when voice step fails!
-                                    transcript_reason = "failed"
-                                    self._set_step(task_id, "transcribe", "failed")
-                                    warnings.append(f"语音转录失败已跳过（不影响视觉分析）：{exc}")
-                                    self._update(task_id, percent=65, warnings=list(warnings), message="步骤 2/3：转录失败已记录，继续基于关键帧生成视觉报告…")
-                        finally:
-                            self._gpu_lock.release()
+                                    self._set_step(task_id, "transcribe", "reused")
+                                    self._update(task_id, phase="transcribing", percent=65, message="步骤 2/3：已复用现有语音/歌词转录结果。")
+                                else:
+                                    self._set_step(task_id, "transcribe", "running")
+                                    checked_path(self.staging_transcribe)
+                                    self.staging_transcribe.mkdir(parents=True, exist_ok=True)
+                                    tr_staging = self.staging_transcribe / task_id
+                                    tr_staging.mkdir(parents=True, exist_ok=False)
+
+                                    def on_tr_phase(phase: str, info: dict):
+                                        dev = str(info.get("device") or "")
+                                        dev_tag = "GPU" if dev == "cuda" else "CPU 模式（较慢）" if dev == "cpu" else ""
+                                        if phase == "separating":
+                                            self._update(task_id, phase="transcribing", percent=42, message="步骤 2/3：正在分离 MV 人声轨…")
+                                        elif phase == "downloading_model":
+                                            _emit_dl_progress(info)
+                                        elif phase == "loading_model":
+                                            suffix = f"（{dev_tag}）" if dev_tag else ""
+                                            self._update(task_id, phase="transcribing", percent=50, message=f"步骤 2/3：正在加载语音模型{suffix}…")
+                                        elif phase == "decoding_audio":
+                                            self._update(task_id, phase="transcribing", percent=51, message="步骤 2/3：正在解码音频波形…")
+                                        elif phase in ("transcribing", "vad_retry"):
+                                            proc_s = info.get("processed_seconds")
+                                            total_s = info.get("total_seconds")
+                                            seg_cnt = int(info.get("segment_count") or 0)
+                                            if isinstance(total_s, (int, float)) and total_s > 0 and isinstance(proc_s, (int, float)):
+                                                ratio = min(1.0, max(0.0, float(proc_s) / float(total_s)))
+                                                pct = 52 + int(round(12 * ratio))
+                                                label = "补充扫描" if phase == "vad_retry" else "正在转录"
+                                                prefix = f"{dev_tag} · " if dev_tag else ""
+                                                seg_txt = f" · 已识别 {seg_cnt} 段" if seg_cnt > 0 else ""
+                                                self._update(task_id, phase="transcribing", percent=min(64, pct), message=f"步骤 2/3：{label}（{prefix}{_fmt_mmss(proc_s)} / {_fmt_mmss(total_s)}{seg_txt}）…")
+                                            else:
+                                                self._update(task_id, phase="transcribing", percent=52, message="步骤 2/3：正在执行语音/歌词转录…")
+
+                                    try:
+                                        tr_t0 = self._clock()
+                                        tr_res = transcribe_video(
+                                            media_path,
+                                            workspace=self.workspace,
+                                            ffmpeg=self.transcribe_mgr.ffmpeg,
+                                            analysis_python=self.transcribe_mgr.analysis_python,
+                                            analysis_site_packages=self.transcribe_mgr.analysis_site_packages,
+                                            mode=effective_tr_mode,
+                                            model=transcribe_model,
+                                            language=transcribe_language,
+                                            download_source=dl_source,
+                                            work_dir=tr_staging,
+                                            on_phase=on_tr_phase,
+                                            cancel_check=lambda: self._check_abort(task_id, deadline),
+                                            on_process=lambda p: self._set_process(task_id, p),
+                                        )
+                                        tr_cfg = tr_res.get("config") or {}
+                                        timings["transcribe_stage_seconds"] = round(max(0.0, self._clock() - tr_t0), 2)
+                                        if tr_cfg.get("elapsed_model_download_seconds"):
+                                            timings["model_download_seconds"] = tr_cfg["elapsed_model_download_seconds"]
+                                        elif pre_dl_seconds:
+                                            timings["model_download_seconds"] = pre_dl_seconds
+                                        if tr_cfg.get("elapsed_model_load_seconds") is not None:
+                                            timings["model_load_seconds"] = tr_cfg["elapsed_model_load_seconds"]
+                                        if tr_cfg.get("elapsed_separate_seconds") is not None:
+                                            timings["separate_seconds"] = tr_cfg["elapsed_separate_seconds"]
+                                        if tr_cfg.get("elapsed_transcribe_seconds") is not None:
+                                            timings["transcribe_seconds"] = tr_cfg["elapsed_transcribe_seconds"]
+                                        if tr_res.get("device"):
+                                            timings["transcribe_device"] = tr_res["device"]
+                                        if tr_cfg.get("fallback_reason"):
+                                            timings["fallback_reason"] = tr_cfg["fallback_reason"]
+                                        if pre_dl_source:
+                                            timings["download_source_used"] = pre_dl_source
+                                        elif tr_cfg.get("download_source_used"):
+                                            timings["download_source_used"] = tr_cfg["download_source_used"]
+                                        self._check_abort(task_id, deadline)
+                                        self.store.save_transcript(bookmark_id, {
+                                            "download_task_id": download_record["id"],
+                                            "media_relpath": download_record["files"][0],
+                                            "media_sha256": tr_res["media_sha256"],
+                                            "duration_seconds": tr_res["duration_seconds"],
+                                            "has_audio": tr_res["has_audio"],
+                                            "status": tr_res["status"],
+                                            "language": tr_res["language"],
+                                            "language_probability": tr_res["language_probability"],
+                                            "engine": tr_res["engine"],
+                                            "model": tr_res["model"],
+                                            "mode": tr_res["mode"],
+                                            "device": tr_res["device"],
+                                            "compute_type": tr_res["compute_type"],
+                                            "config": tr_res["config"],
+                                            "segments": tr_res["segments"],
+                                        }, expected_created_at=bm_created_at, expected_url=bm_url)
+                                        transcript_usable = True
+                                        self._set_step(task_id, "transcribe", tr_res["status"])
+                                        self._update(task_id, percent=65, timings=dict(timings), message="步骤 2/3：语音/歌词转录阶段完成。")
+                                    except (TranscribeError, PreprocessError) as exc:
+                                        if exc.code == "cancelled":
+                                            raise
+                                        # Preserve M2 results and continue visual analysis when voice step fails!
+                                        transcript_reason = "failed"
+                                        self._set_step(task_id, "transcribe", "failed")
+                                        warnings.append(f"语音转录失败已跳过（不影响视觉分析）：{exc}")
+                                        self._update(task_id, percent=65, warnings=list(warnings), message="步骤 2/3：转录失败已记录，继续基于关键帧生成视觉报告…")
+                            finally:
+                                self._gpu_lock.release()
 
             self._check_abort(task_id, deadline)
 
@@ -624,6 +812,7 @@ class PipelineManager:
                 elif phase == "saving":
                     self._update(task_id, phase="saving", percent=96, message="步骤 3/3：正在保存分析报告…")
 
+            an_t0 = self._clock()
             report = run_bookmark_analysis(
                 bookmark_id,
                 self.store,
@@ -649,19 +838,34 @@ class PipelineManager:
                 expected_media_sha256=current_media_sha,
                 expected_created_at=bm_created_at,
                 expected_url=bm_url,
+                pipeline_timings={
+                    **timings,
+                    "total_before_analyze_seconds": round(max(0.0, self._clock() - started_at), 2),
+                },
                 workspace=self.workspace,
                 on_phase=on_an_phase,
                 on_process=lambda proc: self._set_process(task_id, proc),
                 cancel_check=lambda: self._check_abort(task_id, deadline),
             )
+            timings["analyze_seconds"] = round(max(0.0, self._clock() - an_t0), 2)
+            timings["total_seconds"] = round(max(0.0, self._clock() - started_at), 2)
             for rw in (report.get("facts") or {}).get("warnings") or []:
                 if isinstance(rw, str) and rw not in warnings:
                     warnings.append(rw)
+            def _cleanup_staging() -> None:
+                if prep_staging is not None and prep_staging.exists():
+                    shutil.rmtree(prep_staging, ignore_errors=True)
+                if tr_staging is not None and tr_staging.exists():
+                    shutil.rmtree(tr_staging, ignore_errors=True)
+
             self._set_step(task_id, "analyze", "completed")
+            _cleanup_staging()
+            final_status = "completed"
             with self._lock:
                 task = self._tasks[task_id]
                 if task["status"] == "cancelling":
-                    task.update(status="cancelled", phase="cancelled", message="深度分析任务已取消。")
+                    final_status = "cancelled"
+                    task.update(status="cancelled", phase="cancelled", timings=dict(timings), message="深度分析任务已取消。")
                 else:
                     task.update(
                         status="completed",
@@ -669,22 +873,29 @@ class PipelineManager:
                         percent=100,
                         report_id=report["id"],
                         model=report["model"],
+                        timings=dict(timings),
                         warnings=warnings,
                         completed_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
                         message=f"分析完成：「{report['title']}」（{report['model']}）。",
                     )
         except Exception as exc:
             log_payload = None
+            if prep_staging is not None and prep_staging.exists():
+                shutil.rmtree(prep_staging, ignore_errors=True)
+            if tr_staging is not None and tr_staging.exists():
+                shutil.rmtree(tr_staging, ignore_errors=True)
+            timings.setdefault("total_seconds", round(max(0.0, self._clock() - started_at), 2))
             with self._lock:
                 task = self._tasks[task_id]
                 cancelled = task["status"] == "cancelling" or (isinstance(exc, (PipelineError, PreprocessError, TranscribeError, AnalyzeError)) and exc.code == "cancelled")
                 if cancelled:
-                    task.update(status="cancelled", phase="cancelled", message="深度分析任务已取消，已完成的中间结果保留。")
+                    final_status = "cancelled"
+                    task.update(status="cancelled", phase="cancelled", timings=dict(timings), message="深度分析任务已取消，已完成的中间结果保留。")
                 else:
                     code = exc.code if isinstance(exc, ToolError) else "pipeline_failed"
                     msg = str(exc) if isinstance(exc, (ToolError, ValueError)) else f"深度分析失败（{type(exc).__name__}），请重试。"
                     failed_phase = str(task.get("phase") or "failed")
-                    task.update(status="failed", phase="failed", error_code=code, warnings=warnings, message=msg[:400])
+                    task.update(status="failed", phase="failed", error_code=code, timings=dict(timings), warnings=warnings, message=msg[:400])
                     log_payload = {
                         "task_id": task_id,
                         "bookmark_id": bookmark_id,
@@ -703,6 +914,8 @@ class PipelineManager:
                 shutil.rmtree(prep_staging, ignore_errors=True)
             if tr_staging is not None and tr_staging.exists():
                 shutil.rmtree(tr_staging, ignore_errors=True)
+            timings.setdefault("total_seconds", round(max(0.0, self._clock() - started_at), 2))
+            self._log_timings(task_id=task_id, bookmark_id=bookmark_id, status=final_status, timings=timings)
             with self._lock:
                 self._processes.pop(task_id, None)
                 self._workers.pop(task_id, None)

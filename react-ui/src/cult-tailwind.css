@@ -119,6 +119,16 @@
   .ft-clean-theme :where([role="alert"]) { color: var(--destructive); }
   .ft-clean-theme :where([data-slot="card"], dialog) { border-color: var(--border); }
   .ft-clean-theme ::selection { color: var(--primary-foreground); background-color: var(--primary); }
+  .clean-shell, .clean-dialog { -webkit-user-select: none; user-select: none; }
+  .ft-clean-theme :where(input, textarea, [contenteditable="true"], code, pre, [role="alert"]),
+  .clean-paper,
+  .clean-report-intro,
+  .clean-selectable,
+  .clean-source-title,
+  .clean-search-hit-title,
+  .clean-search-hit-snippet { -webkit-user-select: text; user-select: text; }
+  .clean-paper :where(.clean-figure-label, summary),
+  .clean-report-intro :where(.clean-meta, .clean-version-btn, button) { -webkit-user-select: none; user-select: none; }
   .clean-root { scrollbar-gutter: stable; }
   .clean-shell main { padding-bottom: calc(5rem + env(safe-area-inset-bottom)); }
   .brand-mark { flex: none; width: var(--brand-mark-size, 34px); height: var(--brand-mark-size, 34px); color: var(--brand-blue); }

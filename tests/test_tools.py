@@ -117,6 +117,9 @@ class DownloadTaskTests(unittest.TestCase):
             try:
                 self.assertTrue(entered.wait(3))
                 self.assertEqual(self.manager.get(task["id"])["status"], "running")
+                # Resolve the live directory before the worker can remove it on Windows.
+                staging = self.directory.parent / ".frametrace-download-staging"
+                self.assertTrue(recorded["target"].resolve().is_relative_to(staging.resolve()))
             finally:
                 release.set()
             completed = self.wait_done(task["id"])
@@ -124,9 +127,7 @@ class DownloadTaskTests(unittest.TestCase):
         self.assertEqual(completed["bytes"], len(b"mock video bytes"))
         self.assertEqual(len(completed["files"]), 1)
         self.assertTrue(recorded["target"].is_absolute())
-        staging = self.directory.parent / ".frametrace-download-staging"
         self.assertEqual(recorded["target"], staging / task["id"])
-        self.assertTrue(recorded["target"].resolve().is_relative_to(staging.resolve()))
         self.assertFalse(recorded["target"].is_relative_to(self.directory))
         self.assertEqual(Path(completed["files"][0]).name, completed["files"][0])
         self.assertTrue((self.directory / completed["files"][0]).is_file())

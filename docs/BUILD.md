@@ -1,4 +1,4 @@
-# FrameTrace 1.1.6 · 从源码运行与打包
+# FrameTrace 1.1.7 · 从源码运行与打包
 
 以下命令从仓库根目录执行。源码不包含 node_modules、前端 dist、外部工具、个人数据及历史快照。若只想试用，先看[安装说明](../README.md)。开发默认界面、整理收藏和阅读已有报告可从第一节开始。要复建完整发行包，请先准备第二节的外部组件，再执行第三、四节。版本号以 `frametrace/__init__.py` 为准。
 
@@ -33,7 +33,7 @@ bash FrameTrace.command
 
 ## 2. 外部组件 / External tools
 
-Git 忽略了 `tools/` 下的本地运行时。请在全新工作目录中按需准备。复建与 1.1.6 内容一致的发行包时，Windows 需准备 Cobalt 源码，旧脚本模式另需 DTK 源码。安装版由 scripts/build_douyin.py 校验并安装 DTK 5.2.0，避免安装向导出现选项却缺少对应文件。
+Git 忽略了 `tools/` 下的本地运行时。请在全新工作目录中按需准备。复建与 1.1.7 内容一致的发行包时，Windows 需准备 Cobalt 源码，旧脚本模式另需 DTK 源码。安装版由 scripts/build_douyin.py 校验并安装 DTK 5.2.0，避免安装向导出现选项却缺少对应文件。
 
 ```sh
 git clone https://github.com/imputnet/cobalt.git tools/cobalt
@@ -72,7 +72,7 @@ Windows 发行包使用以下工具。下载后保留原始许可和版本信息
 ```sh
 python3.12 -B scripts/mac_inputs.py mac-inputs
 python3.12 -B scripts/build_release.py --mac-inputs mac-inputs --out-dir mac-out
-python3.12 -B scripts/verify_macos.py mac-out/FrameTrace.dmg 1.1.6
+python3.12 -B scripts/verify_macos.py mac-out/FrameTrace.dmg 1.1.7
 ```
 
 输入脚本按架构校验 python-build-standalone、Node、ffmpeg-static 和 Cobalt 归档。构建还需访问 PyPI、npm 和 GitHub。核验脚本挂载、复制、推出映像，使用临时用户目录和受限 PATH 启动应用，检查前端、媒体工具、本地服务与退出。预览包仅临时签名，未公证。自动检查不覆盖真实站点、Gatekeeper 和人工体验。
@@ -86,7 +86,7 @@ Windows 完整打包需要 Inno Setup 6 的 `ISCC.exe`。脚本会从默认位�
 ```powershell
 $base = & $python -c "import sys; print(sys.base_prefix)"
 & $python -B scripts/build_release.py --python-base $base --out-dir release
-Get-FileHash -Algorithm SHA256 -LiteralPath "release/FrameTrace-Setup-1.1.6.exe"
+Get-FileHash -Algorithm SHA256 -LiteralPath "release/FrameTrace-Setup-1.1.7.exe"
 ```
 
-核对生成的 release-manifest-1.1.6.json 中 Windows 安装包的字节数和 SHA-256。Windows 构建不产生 Mac 安装包。
+核对生成的 release-manifest-1.1.7.json 中 Windows 安装包的字节数和 SHA-256。Windows 构建不产生 Mac 安装包。

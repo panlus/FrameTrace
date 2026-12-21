@@ -7,6 +7,8 @@
 
 Collect video references from 11 platforms, generate illustrated shot breakdowns and find scenes by a line of dialogue. **Saving clips requires no AI.**
 
+**1.1.7 candidate build** — You can still read, search and export reports after removing a bookmark or clearing the analysis cache. The downloads and screenshots below are for the published 1.1.6 release.
+
 **[Download the latest release · 1.1.6](https://github.com/panlus/FrameTrace/releases/latest)** · [Changelog (中文)](CHANGELOG.md) · [Report an issue](https://github.com/panlus/FrameTrace/issues) · [中文](README.md)
 
 ![FrameTrace 1.1.6 in dark mode showing eight references with folders and tags](docs/images/library.png)
@@ -36,6 +38,8 @@ Check your download against the [SHA-256 manifest](https://github.com/panlus/Fra
 
 Quit from the system tray or menu bar and back up `data/` and any custom download folder. On Windows, run the new installer. On Mac, replacing the app keeps the same user data.
 
+Version 1.1.7 upgrades your library to schema v12 on first use. To return to 1.1.6, restore the backup you made before upgrading.
+
 **Moving from the old Mac ZIP?** Before you first launch the app, use Finder to copy the entire old `data` folder into `~/Library/Application Support/FrameTrace/`. Keep the `data` folder itself. Avoid overwriting or merging an existing library. Keep the old directory and external media until you have checked all file paths.
 
 By default, FrameTrace checks GitHub for a stable release at most once every seven days. You decide when to download and install. Use 设置 → 软件更新 to check manually or disable automatic checks.
@@ -46,7 +50,7 @@ By default, FrameTrace checks GitHub for a stable release at most once every sev
 
 1. **Save.** In Discover (发现), paste one video link or share text containing one link. Click 解析链接, then 收藏 on the result to save it. Discover no longer searches external sites by keyword.
 2. **Download.** In Library (资料库), organize clips into folders and add tags without an API key. To analyze a clip, click 下载 on its card. A link can resolve even when permissions or network conditions prevent a download.
-3. **Install the optional analysis tools.** On Windows, choose 初始化本地 AI 分析环境 in the Start menu. On Mac, open the FrameTrace menu bar icon and choose **安装或修复本地 AI…**.
+3. **Install the optional analysis tools.** In 1.1.7, open 设置 → 本地分析环境 to check, install or repair components and download the default speech model. You can also use 初始化本地 AI 分析环境 in the Windows Start menu or 安装或修复本地 AI… in the Mac menu bar.
 4. **Configure and analyze.** Go to 设置 → AI 模型与分析 API → 添加模型配置. Choose a provider, enter a key if required, select a model and click 添加并保存. On the downloaded clip, click 分析 / 报告 → 开始深度分析.
 5. **Read and export.** Open 报告 → 阅读报告 to review timecodes and keyframes by chapter. Choose 导出报告 for plain Markdown, a ZIP with images or PDF. PDF needs a compatible local browser. You can also choose 浏览器打印.
 6. **Find a scene.** Click 全库检索 or press `Ctrl + K` on Windows or `⌘ K` on Mac to search notes, reports and transcripts. In the example below, searching for 浪尖 (wave crest) and choosing 直达章节 on the 蓝色浪尖的落点 result takes you back to the first illustration.

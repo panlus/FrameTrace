@@ -26,6 +26,46 @@ def _make_clip(ffmpeg: Path, output: Path, *, with_audio: bool = True, duration:
 
 
 class TranscribeUnitTests(unittest.TestCase):
+    def test_vocal_dependencies_are_separate_and_health_never_loads_models(self):
+        from frametrace import transcribe as tr
+        from scripts import setup_local_ai as setup
+
+        self.assertTrue(any(pkg.startswith("audioread") for pkg in setup.M2_M3_COMMON_PACKAGES))
+        with workspace_temp("分离 依赖-") as tmp:
+            root = Path(tmp)
+            py = root / "python"
+            py.touch()
+            (root / "faster_whisper").mkdir()
+            manager = tr.TranscribeManager(root, None, root, ffmpeg=py,
+                                           analysis_python=py, analysis_site_packages=[root])
+            with patch.object(tr, "find_analysis_runtime", return_value=(py, [root])), \
+                    patch.object(tr, "find_ffprobe", return_value=py), \
+                    patch.object(subprocess, "Popen", side_effect=AssertionError("health launched a worker")):
+                for entry in tr._VOCAL_FILES:
+                    if not entry.startswith("audioread/"):
+                        (root / entry).parent.mkdir(parents=True, exist_ok=True)
+                        (root / entry).touch()
+                for expected in (False, True):
+                    if expected:
+                        (root / "audioread").mkdir()
+                        (root / "audioread/__init__.py").touch()
+                    for caps in (manager.capabilities(), tr.transcribe_capabilities(root, ffmpeg=py)):
+                        self.assertTrue(caps["transcribe"])
+                        self.assertEqual(caps["vocal_separation"], expected)
+
+    def test_setup_check_chinese_under_legacy_pipe_encoding(self):
+        import os
+        import sys
+        from scripts import setup_local_ai as setup
+        with workspace_temp("缺少组件-") as tmp, \
+                patch.dict(os.environ, PYTHONIOENCODING="gbk"), \
+                patch.object(setup, "_venv_python_path", return_value=Path(sys.executable)):
+            # A module in the isolated cwd simulates the missing dependency on every host.
+            (Path(tmp) / "audioread.py").write_text("raise ImportError()", encoding="utf-8")
+            ok, missing = setup._check_analysis_components(Path(tmp), Path(tmp))
+            self.assertFalse(ok)
+            self.assertIn("audioread 音频读取", missing)
+
     def test_normalize_segments_clamps_sorts_and_drops_empty(self):
         raw = [
             {"start_seconds": 4.0, "end_seconds": 12.0, "text": "  第二句  "},
@@ -36,6 +76,49 @@ class TranscribeUnitTests(unittest.TestCase):
         self.assertEqual(len(cleaned), 2)
         self.assertEqual((cleaned[0]["start_seconds"], cleaned[0]["end_seconds"], cleaned[0]["text"]), (0.0, 3.5, "第一句"))
         self.assertEqual((cleaned[1]["start_seconds"], cleaned[1]["end_seconds"], cleaned[1]["text"]), (4.0, 8.0, "第二句"))
+
+    def test_auto_cuda_fallback_only_checks_cache_after_final_failure(self):
+        import hashlib
+        import sys
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from frametrace import local_ai, transcribe_worker
+
+        spec = (("tokenizer.json", 4, hashlib.sha256(b"good").hexdigest()),)
+        for cpu_ok in (True, False):
+            with self.subTest(cpu_ok=cpu_ok), workspace_temp("tr-fallback-") as tmp:
+                cache = Path(tmp) / "whisper"
+                model = cache / local_ai.LARGE_V3_TURBO_FLAT_DIR
+                model.mkdir(parents=True)
+                (model / "tokenizer.json").write_bytes(b"good" if cpu_ok else b"bad!")
+                clip = Path(tmp) / "clip.mp4"
+                clip.touch()
+                cpu = Mock()
+                cpu.transcribe.return_value = (
+                    iter([SimpleNamespace(start=0, end=1, text="hello")]),
+                    SimpleNamespace(language="en", language_probability=1.0),
+                )
+                load = Mock(side_effect=[RuntimeError("CUDA"), cpu if cpu_ok else ValueError("CPU")])
+                with patch.dict(sys.modules, {"faster_whisper": SimpleNamespace(WhisperModel=load)}), \
+                     patch.object(transcribe_worker, "_register_cuda_dlls"), \
+                     patch.object(transcribe_worker, "_select_whisper_device", return_value=("cuda", "float16", None)), \
+                     patch.object(transcribe_worker, "_decode_audio_16k_f32", return_value=[]), \
+                     patch.object(local_ai, "LARGE_V3_TURBO_FILES", spec), \
+                     patch.object(local_ai, "verify_whisper_model_integrity", wraps=local_ai.verify_whisper_model_integrity) as verify:
+                    result = transcribe_worker._run_transcribe({
+                        "video_path": str(clip), "device": "auto", "whisper_cache_dir": str(cache),
+                    })
+                    self.assertEqual([c.kwargs["device"] for c in load.call_args_list], ["cuda", "cpu"])
+                    self.assertEqual(result["ok"], cpu_ok, result)
+                    if cpu_ok:
+                        verify.assert_not_called()
+                        self.assertEqual(result["segments"][0]["text"], "hello")
+                        self.assertEqual(result["fallback_reason"], "cuda_init_failed:RuntimeError")
+                        self.assertEqual(local_ai.resolve_cached_whisper_model(cache), model.resolve())
+                    else:
+                        verify.assert_called_once_with(cache, "large-v3-turbo")
+                        self.assertIn("tokenizer.json", result["message"])
+                        self.assertIsNone(local_ai.resolve_cached_whisper_model(cache))
 
     def test_vad_starvation_auto_retries_without_vad(self):
         import sys
@@ -78,7 +161,8 @@ class TranscribeUnitTests(unittest.TestCase):
             with patch.dict(sys.modules, {"faster_whisper": fake_fw}), \
                  patch.object(transcribe_worker, "_register_cuda_dlls"), \
                  patch.object(transcribe_worker, "_select_whisper_device", return_value=("cuda", "float16", None)), \
-                 patch.object(transcribe_worker, "_decode_audio_16k_f32", return_value=_FakeWave()):
+                 patch.object(transcribe_worker, "_decode_audio_16k_f32", return_value=_FakeWave()), \
+                 patch("frametrace.local_ai.resolve_cached_whisper_model", return_value=Path(tmp)):
                 res = transcribe_worker._run_transcribe({"video_path": str(fake_vid), "mode": "speech"})
 
         self.assertTrue(res["ok"])

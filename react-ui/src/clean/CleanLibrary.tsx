@@ -1,5 +1,7 @@
 import { AnimatePresence, motion } from 'motion/react';
-import { Pencil, Trash2, FolderPlus, ChevronDown } from 'lucide-react';
+import { Checkbox } from 'radix-ui';
+import { storageSize } from './storageSize';
+import { Check, Pencil, Trash2, FolderPlus, ChevronDown } from 'lucide-react';
 import { FolderAppearance, FolderIdentity } from './FolderIdentity';
 import { taskForUrl } from '../taskPresentation';
 import { useImperativeHandle, type Ref, useLayoutEffect, useRef, useState } from 'react';
@@ -9,12 +11,20 @@ import { Card, CardContent } from '../components/ui/card';
 import { sortBookmarks, type LibrarySort } from '../librarySort';
 import { refreshDraftTitle } from '../metadata';
 import { folderColor, folderIcon } from '../folderPalette';
-import type { Bookmark, DownloadTask, Folder, FolderColor, FolderIcon, Notify } from '../types';
+import type { StorageUsage, Bookmark, DownloadTask, Folder, FolderColor, FolderIcon, Notify } from '../types';
 import { CleanCard, type CardActions } from './CleanCard';
 import { BeamHover, HaloButton, SearchField, SegmentedStrip, Choice, FolderChoice, CleanDialog, DialogFormActions, normalizedTags, providers, TagChip, TagsEditor } from './CleanControls';
 import { matchesFilters, restoreFilterContext, type Filters } from './filtering';
 
-type Dialog = { kind: 'edit' | 'delete'; item: Bookmark } | { kind: 'folder'; folder?: Folder } | { kind: 'delete-folder'; folder: Folder };
+type Dialog = { kind: 'edit'; item: Bookmark } | { kind: 'delete'; item: Bookmark; usage: StorageUsage; removeFile: boolean } | { kind: 'folder'; folder?: Folder } | { kind: 'delete-folder'; folder: Folder };
+
+function removalMessage({ reports, images, cache_bytes }: StorageUsage) {
+  return <>
+    {reports > 0 && <p className="m-0">保留 <strong className="font-bold text-primary">{reports} 份研究报告</strong>{images > 0 && <>和 <strong className="font-bold text-primary">{images} 张配图</strong>（含封面）</>}。</p>}
+    {cache_bytes > 0 && <p className="m-0">清理约 <strong className="font-bold text-primary">{storageSize(cache_bytes)}</strong> 冗余分析缓存。</p>}
+  </>;
+}
+
 export function CleanLibrary({ ref, items, folders, tags: catalogTags, tasks, actions, changed, replaceItem, onOpenReport, notify, loading, error }: {
   ref?: Ref<{ openBookmark: (item: Bookmark) => void; focusBookmark: (bookmarkId: number) => void }>;
   items: Bookmark[]; folders: Folder[]; tags: string[]; tasks: DownloadTask[]; actions: CardActions;
@@ -142,7 +152,15 @@ export function CleanLibrary({ ref, items, folders, tags: catalogTags, tasks, ac
   }));
   async function mutate(action: () => Promise<unknown>, close = false) {
     if (lock.current) return; lock.current = true; setBusy(true); setDialogError('');
-    try { await action(); changed(); if (close) setDialog(null); notify('已保存。', 'success'); }
+    try {
+      const result = await action();
+      changed();
+      if (close) setDialog(null);
+      const warning = result && typeof result === 'object' && 'warnings' in result && Array.isArray(result.warnings)
+        ? result.warnings.join(' ') : '';
+      if (warning) notify(warning, 'error');
+      else notify(dialog?.kind === 'delete' ? '已移除收藏。' : '已保存。', 'success');
+    }
     catch (reason) { setDialogError(errorMessage(reason)); notify(errorMessage(reason), 'error'); }
     finally { lock.current = false; setBusy(false); }
   }
@@ -151,15 +169,16 @@ export function CleanLibrary({ ref, items, folders, tags: catalogTags, tasks, ac
   const busy = dialogBusy || Boolean(dialog?.kind === 'edit' && pendingIds.includes(dialog.item.id));
   const usedTags = new Set(items.flatMap(item => item.tags));
   const tags = [...new Set([...catalogTags.filter(tag => usedTags.has(tag)), ...usedTags])];
-  async function updateItem(id: number, action: () => Promise<{ item: Bookmark }>, after?: (item: Bookmark) => void, announceSuccess = true, retryResolve?: () => void) {
+  async function updateItem<T extends { item: Bookmark }>(id: number, action: () => Promise<T>, after?: (item: Bookmark, response: T) => void, announceSuccess = true, retryResolve?: () => void) {
     if (locks.current.has(id)) return;
     locks.current.add(id);
     setPendingIds([...locks.current]);
     setCardErrors(current => ({ ...current, [id]: '' }));
     try {
-      const { item } = await action();
+      const response = await action();
+      const { item } = response;
       replaceItem(item);
-      after?.(item);
+      after?.(item, response);
       if (announceSuccess) notify('已保存。', 'success');
     } catch (reason) {
       const message = errorMessage(reason);
@@ -258,7 +277,8 @@ export function CleanLibrary({ ref, items, folders, tags: catalogTags, tasks, ac
         {gallery.map(item => <div key={item.id} hidden={!matchesFilters(item, filters)} className={highlightedId === item.id ? 'clean-card-highlighted min-w-0' : 'min-w-0'} data-clean-card={item.id}>
           <CleanCard library item={item} folders={folders} actions={actions} busy={pendingIds.includes(item.id)} task={taskForUrl(tasks, item.url)} cardError={cardErrors[item.id]}
             onOpenReport={onOpenReport}
-            onEdit={() => open({ kind: 'edit', item })} onDelete={() => open({ kind: 'delete', item })} onResolve={() => resolve(item)}
+            onEdit={() => open({ kind: 'edit', item })} onResolve={() => resolve(item)}
+            onDelete={() => void updateItem(item.id, () => api.removal(item.id), (fresh, { usage }) => open({ kind: 'delete', item: fresh, usage, removeFile: false }), false)}
             onFolder={folder_id => {
               retainRowHeight(filters);
               void updateItem(item.id, () => api.updateBookmark(item.id, { folder_id }), () => { movedCard.current = item.id; });
@@ -287,19 +307,28 @@ export function CleanLibrary({ ref, items, folders, tags: catalogTags, tasks, ac
         <FolderAppearance draft={folderDraft} disabled={busy} onChange={patch => setFolderDraft(current => ({ ...current, ...patch }))} />
         <DialogFormActions label="保存收藏夹" busy={busy} valid={Boolean(folderDraft.name.trim())} onCancel={() => setDialog(null)} />
       </form>}
-      {dialog.kind === 'delete' && (() => {
-        const delParts: string[] = [];
-        if ((dialog.item.report_count ?? 0) > 0) delParts.push(`${dialog.item.report_count} 份研究报告`);
-        if (dialog.item.preprocessed) delParts.push(dialog.item.preprocess?.frame_count ? `${dialog.item.preprocess.frame_count} 张关键帧` : '镜头关键帧');
-        if (dialog.item.transcribed && (dialog.item.transcript?.segment_count ?? 0) > 0) delParts.push(`${dialog.item.transcript!.segment_count} 段语音转录`);
-        return <>
-          <p className="m-0 text-sm text-muted-foreground">确定移除「{dialog.item.title}」吗？{delParts.length > 0 ? `关联的 ${delParts.join('、')} 将一并删除；` : ''}已下载的本地视频文件会保留。</p>
-          <footer className="clean-dialog-actions flex flex-wrap items-center justify-end gap-3 border-t border-border pt-4">
-            <Button className="clean-control rounded-lg" type="button" variant="outline" disabled={busy} onClick={() => setDialog(null)}>取消</Button>
-            <Button className="clean-danger-btn rounded-lg px-4" type="button" variant="destructive" disabled={busy} onClick={() => void mutate(() => api.deleteBookmark(dialog.item.id), true)}>确认移除收藏</Button>
-          </footer>
-        </>;
-      })()}
+      {dialog.kind === 'delete' && <>
+        <div className="grid gap-2 text-sm text-muted-foreground">
+          <p className="m-0 break-all">确定移除「<strong className="font-bold text-primary">{dialog.item.title}</strong>」的收藏吗？</p>
+          {removalMessage(dialog.usage)}
+        </div>
+        {dialog.usage.video && <div className="grid gap-2 text-sm">
+          <label className="flex cursor-pointer items-center gap-2">
+            <Checkbox.Root className="inline-flex size-4 shrink-0 items-center justify-center rounded border border-current p-0 text-destructive"
+              checked={dialog.removeFile} disabled={busy} onCheckedChange={checked => setDialog({ ...dialog, removeFile: checked === true })}>
+              <Checkbox.Indicator className="flex items-center justify-center"><Check size={14} /></Checkbox.Indicator>
+            </Checkbox.Root>
+            <strong className="text-destructive">同时删除本地视频文件</strong>
+            <strong className="font-bold text-primary">{storageSize(dialog.usage.video.bytes)}</strong>
+          </label>
+          <p className="clean-selectable m-0 break-all text-xs text-muted-foreground">{dialog.usage.video.path}</p>
+          {dialog.removeFile && <p className="m-0 text-xs text-destructive">优先移至系统回收站，部分磁盘可能会永久删除文件。</p>}
+        </div>}
+        <footer className="clean-dialog-actions flex flex-wrap items-center justify-end gap-3 border-t border-border pt-4">
+          <Button className="clean-control rounded-lg" type="button" variant="outline" disabled={busy} onClick={() => setDialog(null)}>取消</Button>
+          <Button className="clean-danger-btn rounded-lg px-4" type="button" variant="destructive" disabled={busy} onClick={() => void mutate(() => api.deleteBookmark(dialog.item.id, dialog.removeFile ? dialog.usage.video?.token : undefined), true)}>确认移除收藏</Button>
+        </footer>
+      </>}
       {dialog.kind === 'delete-folder' && <>
         <p className="m-0 text-sm text-muted-foreground">确定删除「{dialog.folder.name}」吗？其中资料会完整保留并移至未分类。</p>
         <footer className="clean-dialog-actions flex flex-wrap items-center justify-end gap-3 border-t border-border pt-4">

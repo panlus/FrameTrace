@@ -85,10 +85,11 @@ export function CleanSearchDialog({
       return;
     }
     if (hit.kind === 'transcript_segment') {
-      if (hit.latest_report_id) {
+      const target = hit.report_id ?? hit.latest_report_id;
+      if (target) {
         onClose();
-        onOpenReport(hit.latest_report_id, {
-          reportId: hit.latest_report_id,
+        onOpenReport(target, {
+          reportId: target,
           segmentId: hit.segment_id,
           startSeconds: hit.start_seconds,
         });
@@ -147,7 +148,7 @@ export function CleanSearchDialog({
           const Icon = meta.icon;
           const heading = hit.kind === 'report_chapter'
             ? `${hit.chapter_title || `第 ${hit.chapter_index ?? ''} 章`} · ${hit.report_title || hit.bookmark_title}`
-            : hit.kind === 'report_meta'
+            : hit.kind === 'report_meta' || hit.report_id
               ? (hit.report_title || hit.bookmark_title)
               : hit.bookmark_title;
           const actionHint = hit.kind === 'bookmark'

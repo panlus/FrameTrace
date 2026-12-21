@@ -969,6 +969,7 @@ def run_bookmark_analysis(bookmark_id: int, store: LibraryStore, provider_store:
                           expected_media_sha256: str | None = None,
                           expected_created_at: str | None = None,
                           expected_url: str | None = None,
+                          pipeline_timings: dict | None = None,
                           workspace: Path | None = None,
                           on_phase=None,
                           on_process=None,
@@ -1539,6 +1540,8 @@ def run_bookmark_analysis(bookmark_id: int, store: LibraryStore, provider_store:
             facts["web_sources"] = web_sources
         if runtime_warnings:
             facts["warnings"] = runtime_warnings
+        if isinstance(pipeline_timings, dict) and pipeline_timings:
+            facts["timings"] = dict(pipeline_timings)
 
         try:
             frames = [kf for shot in (preprocess or {}).get("shots", []) for kf in shot["keyframes"]]

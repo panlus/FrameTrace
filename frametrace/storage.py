@@ -4,16 +4,18 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import re
 import shutil
 import sqlite3
+import subprocess
 import threading
 import uuid
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-from .download_files import MEDIA, TEMP, checked_path, media_file, safe_basename
+from .download_files import MEDIA, TEMP, checked_path, media_file, recycle_media, safe_basename
 from .sources import SOURCES, SourceError, parse_video_url, safe_thumbnail
 
 FOLDER_COLORS = ("cyan", "blue", "purple", "pink", "amber", "green")
@@ -139,7 +141,7 @@ def _escape_like(term: str) -> str:
 
 
 class LibraryStore:
-    SCHEMA_VERSION = 10
+    SCHEMA_VERSION = 12
 
     def __init__(self, db_path: str | Path, download_directory: str | Path | None = None,
                  analysis_directory: str | Path | None = None):
@@ -346,9 +348,28 @@ class LibraryStore:
                     media_sha256 TEXT NOT NULL DEFAULT ''
                 )""")
                 db.execute("PRAGMA user_version=10")
+            if version < 11:
+                # Reports keep their original parent and file paths after removal.
+                db.execute("""CREATE TABLE IF NOT EXISTS removed_bookmarks (
+                    bookmark_id INTEGER PRIMARY KEY REFERENCES bookmarks(id) ON DELETE CASCADE
+                )""")
+                db.execute("""CREATE VIEW IF NOT EXISTS active_bookmarks AS
+                    SELECT * FROM bookmarks WHERE id NOT IN (SELECT bookmark_id FROM removed_bookmarks)""")
+                db.execute("PRAGMA user_version=11")
             dl_link_cols = {r["name"] for r in db.execute("PRAGMA table_info(download_links)")}
             if dl_link_cols and "media_sha256" not in dl_link_cols:
                 db.execute("ALTER TABLE download_links ADD COLUMN media_sha256 TEXT NOT NULL DEFAULT ''")
+            needs_ids = "snapshot_segment_id" not in {r["name"] for r in db.execute("PRAGMA table_info(search_docs)")}
+            if needs_ids:
+                db.execute("ALTER TABLE search_docs ADD COLUMN snapshot_segment_id INTEGER")
+            if version < 12 or needs_ids:
+                db.execute("""CREATE TABLE IF NOT EXISTS pending_frames (
+                    relpath TEXT PRIMARY KEY, bookmark_id INTEGER NOT NULL)""")
+                db.execute("""CREATE INDEX IF NOT EXISTS search_transcript_time
+                    ON search_docs(bookmark_id,start_seconds) WHERE doc_type='transcript_segment'""")
+                for bid, in db.execute("SELECT DISTINCT bookmark_id FROM analysis_reports").fetchall():
+                    self._freeze_legacy_reports(db, bid, upgrade=True)
+                db.execute("PRAGMA user_version=12")
             self._ensure_fts(db)
 
     def set_download_directory(self, download_directory: str | Path, *, startup: bool = False) -> Path:
@@ -405,6 +426,7 @@ class LibraryStore:
             chapter_id TEXT NOT NULL DEFAULT '',
             chapter_index INTEGER,
             segment_id INTEGER REFERENCES segments(id) ON DELETE CASCADE,
+            snapshot_segment_id INTEGER,
             start_seconds REAL,
             end_seconds REAL,
             title TEXT NOT NULL DEFAULT '',
@@ -483,6 +505,14 @@ class LibraryStore:
             suggested_tags = json.loads(row["suggested_tags_json"]) if row["suggested_tags_json"] else []
         except (ValueError, TypeError):
             suggested_tags = []
+        # Report transcripts survive replacement/deletion of the live segments.
+        # Their timecodes belong to this version, never a foreign key to a reused segment ID.
+        snapshot = facts_obj.get("transcript_snapshot") or {}
+        db.executemany("""INSERT INTO search_docs(doc_type, bookmark_id, report_id, snapshot_segment_id, start_seconds, end_seconds, body)
+            VALUES('transcript_segment',?,?,?,?,?,?)""", (
+            (bookmark_id, report_id, seg.get("id"), seg["start_seconds"], seg["end_seconds"], seg["text"])
+            for seg in snapshot.get("segments", [])
+        ))
         highlights_text = _extract_highlights_text(facts_obj)
         meta_body = "\n".join(
             part for part in (
@@ -495,6 +525,7 @@ class LibraryStore:
         )
         meta_extra = " ".join(
             part for part in (
+                *(facts_obj.get("source_snapshot") or {}).values(),
                 row["category"] or "",
                 _strip_model_prefix(row["model"]),
                 row["provider_name"] or "",
@@ -672,10 +703,11 @@ class LibraryStore:
         item["preprocessed"] = item["preprocess"] is not None
         item["transcript"] = self.get_transcript_summary(item["id"])
         item["transcribed"] = item["transcript"] is not None
-        report_count, latest_report_id = self.report_stats(item["id"])
-        item["report_count"] = report_count
-        item["report_available"] = report_count > 0
-        item["latest_report_id"] = latest_report_id
+        stats = self._analysis_stats(item["id"])
+        item["report_count"] = stats["cnt"]
+        item["report_available"] = stats["cnt"] > 0
+        item["latest_report_id"] = stats["latest_id"]
+        item["removal_counts"] = {key: stats[key] for key in ("shots", "frames", "segments")}
         return item
 
     def list(self, q: str = "", source: str = "all", folder: str | int = "all", tag: str = "") -> dict:
@@ -716,8 +748,8 @@ class LibraryStore:
             args.extend(search_args)
         where = " WHERE " + " AND ".join(clauses) if clauses else ""
         with self._connect() as db:
-            total = db.execute("SELECT COUNT(*) FROM bookmarks").fetchone()[0]
-            rows = db.execute("SELECT * FROM bookmarks" + where + " ORDER BY updated_at DESC, id DESC", args).fetchall()
+            total = db.execute("SELECT COUNT(*) FROM active_bookmarks").fetchone()[0]
+            rows = db.execute("SELECT * FROM active_bookmarks AS bookmarks" + where + " ORDER BY updated_at DESC, id DESC", args).fetchall()
         return {"items": [self._item(row) for row in rows], "total": total, "filtered": len(rows)}
 
     def list_tags(self) -> dict:
@@ -726,7 +758,7 @@ class LibraryStore:
                 FROM tag_catalog AS catalog
                 LEFT JOIN (
                     SELECT tag_key(member.value) AS key, COUNT(DISTINCT bookmarks.id) AS count
-                    FROM bookmarks, json_each(bookmarks.tags) AS member
+                    FROM active_bookmarks AS bookmarks, json_each(bookmarks.tags) AS member
                     GROUP BY tag_key(member.value)
                 ) AS usage ON usage.key = catalog.tag_key
                 ORDER BY catalog.tag_key""").fetchall()
@@ -734,7 +766,7 @@ class LibraryStore:
 
     def bookmark_for_download(self, url):
         with self._connect() as db:
-            row = db.execute("SELECT id,title,author,verified FROM bookmarks WHERE url=?", (url,)).fetchone()
+            row = db.execute("SELECT id,title,author,verified FROM active_bookmarks WHERE url=?", (url,)).fetchone()
             return dict(row) if row else None
 
     def fill_media_fields(self, url, duration, title, author):
@@ -743,15 +775,17 @@ class LibraryStore:
             db.execute("""UPDATE bookmarks SET duration=COALESCE(duration, ?),
                        title=CASE WHEN title IN ('', ?, url) THEN COALESCE(?, title) ELSE title END,
                        author=CASE WHEN author='' THEN COALESCE(?, author) ELSE author END
-                       WHERE url=? AND ((duration IS NULL AND ? IS NOT NULL)
+                       WHERE url=? AND id NOT IN (SELECT bookmark_id FROM removed_bookmarks)
+                         AND ((duration IS NULL AND ? IS NOT NULL)
                          OR (title IN ('', ?, url) AND ? IS NOT NULL)
                          OR (author='' AND ? IS NOT NULL))""",
                        (duration, placeholder, title, author, url, duration, placeholder, title, author))
 
-    def get(self, item_id: int) -> dict | None:
+    def get(self, item_id: int, *, include_removed: bool = False) -> dict | None:
         item_id = self._id(item_id, "收藏")
+        table = "bookmarks" if include_removed else "active_bookmarks"
         with self._connect() as db:
-            return self._item(db.execute("SELECT * FROM bookmarks WHERE id=?", (item_id,)).fetchone())
+            return self._item(db.execute(f"SELECT * FROM {table} WHERE id=?", (item_id,)).fetchone())
 
     def save(self, data: dict, *, confirmed_metadata: dict | None = None) -> tuple[dict, bool]:
         if not isinstance(data, dict):
@@ -775,12 +809,21 @@ class LibraryStore:
                 safe_thumbnail(data.get("thumbnail_url")), duration, 0, notes,
                 json.dumps(tags, ensure_ascii=False), now, now, folder_id))
             row = db.execute("SELECT * FROM bookmarks WHERE url=?", (parsed["url"],)).fetchone()
+            restored = not cursor.rowcount and db.execute(
+                "DELETE FROM removed_bookmarks WHERE bookmark_id=?", (row["id"],)
+            ).rowcount > 0
+            if restored:
+                # A new membership must reject writes from jobs started before removal.
+                created_at = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+                db.execute("""UPDATE bookmarks SET created_at=?, updated_at=?, folder_id=COALESCE(?,folder_id)
+                              WHERE id=?""", (created_at, created_at, folder_id, row["id"]))
             if confirmed_metadata is not None:
                 self._apply_metadata(db, row, confirmed_metadata, new=cursor.rowcount > 0)
+            if restored or confirmed_metadata is not None:
                 row = db.execute("SELECT * FROM bookmarks WHERE id=?", (row["id"],)).fetchone()
             item = self._item(row)
             self._register_tags(db, item["tags"])
-            return item, cursor.rowcount > 0
+            return item, restored or cursor.rowcount > 0
 
     @staticmethod
     def _apply_metadata(db, row, metadata: dict, *, new: bool = False):
@@ -821,11 +864,11 @@ class LibraryStore:
         item_id = self._id(item_id, "收藏")
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT * FROM bookmarks WHERE id=?", (item_id,)).fetchone()
+            row = db.execute("SELECT * FROM active_bookmarks WHERE id=?", (item_id,)).fetchone()
             if row is None:
                 return None
             self._apply_metadata(db, row, metadata)
-            return self._item(db.execute("SELECT * FROM bookmarks WHERE id=?", (item_id,)).fetchone())
+            return self._item(db.execute("SELECT * FROM active_bookmarks WHERE id=?", (item_id,)).fetchone())
 
     def update(self, item_id: int, data: dict) -> dict | None:
         item_id = self._id(item_id, "收藏")
@@ -846,18 +889,177 @@ class LibraryStore:
         with self._connect() as db:
             if "folder_id" in data:
                 self._require_folder(db, data["folder_id"])
-            cursor = db.execute("UPDATE bookmarks SET " + ",".join(key + "=?" for key in values) + " WHERE id=?", [*values.values(), item_id])
+            cursor = db.execute("UPDATE bookmarks SET " + ",".join(key + "=?" for key in values)
+                                + " WHERE id=? AND id NOT IN (SELECT bookmark_id FROM removed_bookmarks)",
+                                [*values.values(), item_id])
             if cursor.rowcount and "tags" in values:
                 self._register_tags(db, json.loads(values["tags"]))
-            return self._item(db.execute("SELECT * FROM bookmarks WHERE id=?", (item_id,)).fetchone())
+            return self._item(db.execute("SELECT * FROM active_bookmarks WHERE id=?", (item_id,)).fetchone())
 
-    def delete(self, item_id: int) -> bool:
+    _CACHE_TABLES = ("keyframes", "shots", "media_analyses", "segments", "media_transcripts", "vision_observations")
+
+    @staticmethod
+    def _payload_size(db, table, bid):
+        # Logical bytes, excluding SQLite page overhead, free pages and search indexes.
+        fields = [r["name"] for r in db.execute(f"PRAGMA table_info({table})")]
+        expr = "+".join(f'COALESCE(length(CAST("{name}" AS BLOB)),0)' for name in fields)
+        return db.execute(f"SELECT COALESCE(SUM({expr}),0) FROM {table} WHERE bookmark_id=?", (bid,)).fetchone()[0]
+
+    def _frame_paths(self, db, bid):
+        """Classify by run-qualified path. Directory entries supply sizes for this scan only."""
+        required = set()
+        candidates = {r[0] for r in db.execute("SELECT relpath FROM keyframes WHERE bookmark_id=?", (bid,))}
+        candidates.update(r[0] for r in db.execute("SELECT relpath FROM pending_frames WHERE bookmark_id=?", (bid,)))
+        # Older versions kept whole superseded runs. Check each parent once and
+        # never follow leaf links. Deletion independently validates every path.
+        sizes = {}
+        root = checked_path(self.analysis_directory / f"bookmark-{bid}")
+        if root.is_dir():
+            for run in root.iterdir():
+                if not re.fullmatch(r"[a-f0-9]{32}", run.name) or not checked_path(run).is_dir():
+                    continue
+                with os.scandir(run) as files:
+                    for file in files:
+                        if not file.name.endswith(".jpg") or not file.is_file(follow_symlinks=False):
+                            continue
+                        rel = f"bookmark-{bid}/{run.name}/{file.name}"
+                        sizes[rel] = file.stat(follow_symlinks=False).st_size
+                        if re.fullmatch(r"shot_?[0-9]+_f[0-9]+\.jpg", file.name):
+                            candidates.add(rel)
+        reports = db.execute("SELECT facts_json, chapters_json FROM analysis_reports WHERE bookmark_id=?", (bid,))
+        for row in reports:
+            facts = json.loads(row["facts_json"])
+            frames = facts.get("keyframe_snapshot", {})
+            used = {str(kid) for ch in json.loads(row["chapters_json"]) for kid in ch.get("keyframe_ids", [])}
+            cover = str(facts.get("cover_keyframe_id"))
+            if frames:
+                # Preserve the same fallback cover used by the report reader.
+                for key in sorted(frames, key=lambda k: (k != cover, frames[k].get("timestamp_seconds", 0), int(k))):
+                    entry = frames[key]
+                    if sizes.get(entry.get("relpath")):
+                        used.add(key)
+                        break
+            for key, entry in frames.items():
+                rel = entry["relpath"]
+                candidates.add(rel)
+                if key in used or key == cover:
+                    required.add(rel)
+        return required, candidates - required, sizes
+
+    def _frame_path(self, bid, rel):
+        if not re.fullmatch(rf"bookmark-{bid}/[a-f0-9]{{32}}/[A-Za-z0-9_.-]+\.jpg", rel):
+            raise ValueError("分析图片路径无效，已停止清理。")
+        return checked_path(self.analysis_directory / rel)
+
+    def _video_target(self, url):
+        item = self.get_download(url)
+        if not item:
+            return None
+        path = self.download_media_path(item["id"])
+        if not path:
+            return None
+        stamp = self._media_stamp(path)
+        token = hashlib.sha256(repr((url, item["id"], stamp)).encode()).hexdigest()
+        return {"path": str(path), "bytes": stamp[3], "token": token}
+
+    def storage_usage(self, bookmark_id=None):
+        result = dict(video_bytes=0, report_bytes=0, cache_bytes=0, reports=0, images=0)
+        with self._connect() as db:
+            db.execute("BEGIN")
+            if bookmark_id is not None:
+                row = db.execute("SELECT url FROM active_bookmarks WHERE id=?", (bookmark_id,)).fetchone()
+                if not row:
+                    return None
+                bids = [bookmark_id]
+                result["video"] = self._video_target(row["url"])
+                result["video_bytes"] = (result["video"] or {}).get("bytes", 0)
+            else:
+                bids = [r[0] for r in db.execute("SELECT id FROM bookmarks UNION SELECT bookmark_id FROM pending_frames")]
+                paths = {Path(d["directory"]) / name for d in self.list_downloads() for name in d["files"]}
+                result["video_bytes"] = sum(path.stat().st_size for path in paths if path.is_file())
+            for bid in bids:
+                result["reports"] += db.execute("SELECT COUNT(*) FROM analysis_reports WHERE bookmark_id=?", (bid,)).fetchone()[0]
+                result["report_bytes"] += self._payload_size(db, "analysis_reports", bid)
+                result["cache_bytes"] += sum(self._payload_size(db, table, bid) for table in self._CACHE_TABLES)
+                required, unused, sizes = self._frame_paths(db, bid)
+                result["images"] += sum(bool(sizes.get(rel)) for rel in required)
+                result["report_bytes"] += sum(sizes.get(rel, 0) for rel in required)
+                result["cache_bytes"] += sum(sizes.get(rel, 0) for rel in unused)
+        return result
+
+    def _queue_cache(self, db, bid):
+        self._freeze_legacy_reports(db, bid)
+        _, unused, _ = self._frame_paths(db, bid)
+        db.executemany("INSERT OR IGNORE INTO pending_frames VALUES(?,?)", ((rel, bid) for rel in unused))
+        for table in self._CACHE_TABLES:
+            db.execute(f"DELETE FROM {table} WHERE bookmark_id=?", (bid,))
+
+    def _drain_frames(self, bid=None):
+        # Never unlink before the SQL commit. Keep failed files visible and retryable in Settings.
+        failed = 0
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            ids = [bid] if bid is not None else [r[0] for r in db.execute("SELECT DISTINCT bookmark_id FROM pending_frames")]
+            for owner in ids:
+                required, _, _ = self._frame_paths(db, owner)
+                required.update(r[0] for r in db.execute("SELECT relpath FROM keyframes WHERE bookmark_id=?", (owner,)))
+                dirs = set()
+                for rel, in db.execute("SELECT relpath FROM pending_frames WHERE bookmark_id=?", (owner,)).fetchall():
+                    try:
+                        path = self._frame_path(owner, rel)
+                        with self._pin_lock:
+                            if (owner, path.parent.name) in self._pinned_runs:
+                                failed += 1
+                                continue
+                            if rel not in required:
+                                path.unlink(missing_ok=True)
+                        dirs.add(path.parent)
+                        db.execute("DELETE FROM pending_frames WHERE relpath=?", (rel,))
+                    except (OSError, ValueError):
+                        failed += 1
+                for directory in [*dirs, self.analysis_directory / f"bookmark-{owner}"]:
+                    try:
+                        checked_path(directory).rmdir()  # empty directories only
+                    except (OSError, ValueError):
+                        pass
+        return failed
+
+    def clear_analysis_cache(self):
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            with self._pin_lock:
+                if self._pinned_runs:
+                    raise ValueError("正在分析视频，请在任务结束后再清理。")
+            for bid, in db.execute("SELECT id FROM bookmarks").fetchall():
+                self._queue_cache(db, bid)
+        return self._drain_frames()
+
+    def delete(self, item_id: int, *, video_token=None, warnings=None) -> bool:
         item_id = self._id(item_id, "收藏")
         with self._connect() as db:
-            deleted = db.execute("DELETE FROM bookmarks WHERE id=?", (item_id,)).rowcount > 0
-        if deleted:
-            self._remove_analysis_dir(self.analysis_directory / f"bookmark-{item_id}")
-        return deleted
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT url FROM active_bookmarks WHERE id=?", (item_id,)).fetchone()
+            if not row:
+                return False
+            self._queue_cache(db, item_id)
+            if db.execute("SELECT 1 FROM analysis_reports WHERE bookmark_id=?", (item_id,)).fetchone():
+                db.execute("INSERT INTO removed_bookmarks(bookmark_id) VALUES(?)", (item_id,))
+            else:
+                db.execute("DELETE FROM bookmarks WHERE id=?", (item_id,))
+            if video_token is not None:
+                try:
+                    video = self._video_target(row["url"])
+                    if not video or video["token"] != video_token:
+                        raise ValueError("原片已变化或未找到，未移除收藏。请重新确认。")
+                    db.execute("DELETE FROM download_links WHERE url=?", (row["url"],))
+                    db.execute("DELETE FROM download_records WHERE url=?", (row["url"],))
+                    recycle_media(Path(video["path"]))
+                except (OSError, subprocess.SubprocessError) as exc:
+                    raise ValueError("本地视频删除失败，未移除收藏。请检查文件占用和权限。") from exc
+        failed = self._drain_frames(item_id)
+        if failed and warnings is not None:
+            warnings.append(f"{failed} 张缓存图片未能清理，可在设置中重试。")
+        return True
 
     @staticmethod
     def _id(value: object, field: str) -> int:
@@ -874,9 +1076,9 @@ class LibraryStore:
     def list_folders(self) -> dict:
         with self._connect() as db:
             items = [dict(row) for row in db.execute("""SELECT f.*, COUNT(b.id) AS count FROM folders f
-                LEFT JOIN bookmarks b ON b.folder_id=f.id GROUP BY f.id ORDER BY f.id""")]
-            total = db.execute("SELECT COUNT(*) FROM bookmarks").fetchone()[0]
-            unclassified = db.execute("SELECT COUNT(*) FROM bookmarks WHERE folder_id IS NULL").fetchone()[0]
+                LEFT JOIN active_bookmarks b ON b.folder_id=f.id GROUP BY f.id ORDER BY f.id""")]
+            total = db.execute("SELECT COUNT(*) FROM active_bookmarks").fetchone()[0]
+            unclassified = db.execute("SELECT COUNT(*) FROM active_bookmarks WHERE folder_id IS NULL").fetchone()[0]
         return {"items": items, "total": total, "unclassified": unclassified}
 
     def create_folder(self, name: str, *, color: str = "blue", icon: str = "folder") -> dict:
@@ -919,7 +1121,7 @@ class LibraryStore:
             if not changed:
                 return None
             return dict(db.execute("""SELECT f.*, COUNT(b.id) AS count FROM folders f
-                LEFT JOIN bookmarks b ON b.folder_id=f.id WHERE f.id=? GROUP BY f.id""", (folder_id,)).fetchone())
+                LEFT JOIN active_bookmarks b ON b.folder_id=f.id WHERE f.id=? GROUP BY f.id""", (folder_id,)).fetchone())
 
     def delete_folder(self, folder_id: int) -> bool:
         folder_id = self._id(folder_id, "收藏夹")
@@ -1045,7 +1247,7 @@ class LibraryStore:
             raise ValueError("所选文件不是有效的非空视频媒体（支持 mp4/mkv/webm/mov 等常见格式）。")
         new_sha = compute_media_sha256(resolved)
         with self._connect() as db:
-            bm_row = db.execute("SELECT url FROM bookmarks WHERE id=?", (bookmark_id,)).fetchone()
+            bm_row = db.execute("SELECT url FROM active_bookmarks WHERE id=?", (bookmark_id,)).fetchone()
             if bm_row is None:
                 return None
             url = bm_row["url"]
@@ -1189,10 +1391,10 @@ class LibraryStore:
             return None
         return base_path.joinpath(*item["files"][0].split("/"))
 
-    def bookmark_download_media(self, bookmark_id: int) -> tuple[dict, dict, Path] | None:
+    def bookmark_download_media(self, bookmark_id: int, *, include_removed: bool = False) -> tuple[dict, dict, Path] | None:
         """Return (bookmark, download_record, verified_media_path) for a bookmark, or None."""
         bookmark_id = self._id(bookmark_id, "收藏")
-        bookmark = self.get(bookmark_id)
+        bookmark = self.get(bookmark_id, include_removed=include_removed)
         if bookmark is None:
             return None
         download = bookmark.get("download")
@@ -1268,7 +1470,7 @@ class LibraryStore:
     def _verify_bookmark_identity(db, bookmark_id: int, *,
                                   expected_created_at: str | None = None,
                                   expected_url: str | None = None) -> sqlite3.Row:
-        row = db.execute("SELECT id, url, created_at FROM bookmarks WHERE id=?", (bookmark_id,)).fetchone()
+        row = db.execute("SELECT id, url, created_at FROM active_bookmarks WHERE id=?", (bookmark_id,)).fetchone()
         if row is None:
             raise ValueError("此收藏不存在或已删除。")
         if expected_created_at and row["created_at"] != expected_created_at:
@@ -1830,15 +2032,19 @@ class LibraryStore:
         return self.report_stats(bookmark_id)[0]
 
     def report_stats(self, bookmark_id: int) -> tuple[int, int | None]:
+        stats = self._analysis_stats(bookmark_id)
+        return stats["cnt"], stats["latest_id"]
+
+    def _analysis_stats(self, bookmark_id: int) -> sqlite3.Row:
+        # Count stored inputs even if relinking changed the current media digest.
         bookmark_id = self._id(bookmark_id, "收藏")
         with self._connect() as db:
-            row = db.execute(
-                "SELECT COUNT(*) AS cnt, MAX(id) AS latest_id FROM analysis_reports WHERE bookmark_id=?",
-                (bookmark_id,),
-            ).fetchone()
-            cnt = int(row["cnt"]) if row else 0
-            latest = int(row["latest_id"]) if row and row["latest_id"] is not None else None
-            return cnt, latest
+            return db.execute("""SELECT COUNT(*) AS cnt, MAX(id) AS latest_id,
+                COALESCE((SELECT shot_count FROM media_analyses WHERE bookmark_id=?1), 0) AS shots,
+                COALESCE((SELECT frame_count FROM media_analyses WHERE bookmark_id=?1), 0) AS frames,
+                COALESCE((SELECT segment_count FROM media_transcripts WHERE bookmark_id=?1),
+                         (SELECT COUNT(*) FROM segments WHERE bookmark_id=?1)) AS segments
+                FROM analysis_reports WHERE bookmark_id=?1""", (bookmark_id,)).fetchone()
 
     def save_vision_observation(self, bookmark_id: int, data: dict, *,
                                 expected_created_at: str | None = None,
@@ -1948,16 +2154,11 @@ class LibraryStore:
             return
         fields = ("bookmark_id", "media_sha256", "status", "language", "language_probability",
                   "engine", "model", "mode", "device")
-        segments = []
-        remaining = 640 * 1024
-        for seg in transcript["segments"]:
-            remaining -= len(seg["text"].encode("utf-8")) + 64
-            if remaining < 0:
-                break
-            segments.append({field: seg[field] for field in ("id", "start_seconds", "end_seconds", "text")})
+        segments = [{field: seg[field] for field in ("id", "start_seconds", "end_seconds", "text")}
+                    for seg in transcript["segments"]]
         facts["transcript_snapshot"] = {
             **{field: transcript.get(field) for field in fields}, "segment_count": len(segments),
-            "truncated": remaining < 0, "segments": segments,
+            "truncated": False, "segments": segments,
         }
 
     def _snapshot_stored_inputs(self, db, facts, chapters, bid, run_id, digest, created_at=None):
@@ -1983,16 +2184,35 @@ class LibraryStore:
                     (bid,)).fetchall()
         self.snapshot_inputs(facts, chapters, run_id, frames, transcript)
 
-    def _freeze_legacy_reports(self, db, bookmark_id):
-        # Called in the same write transaction as every replacement, before DELETE.
-        for row in db.execute("""SELECT * FROM analysis_reports WHERE bookmark_id=?
-                AND (instr(facts_json, '"keyframe_snapshot"')=0 OR instr(facts_json, '"transcript_snapshot"')=0)""",
-                (bookmark_id,)).fetchall():
+    @staticmethod
+    def _source_snapshot(db, bid, facts):
+        row = db.execute("SELECT title,url,source,author FROM bookmarks WHERE id=?", (bid,)).fetchone()
+        return {name: facts.get("bookmark_" + name) or row[name] for name in row.keys()}
+
+    def _freeze_legacy_reports(self, db, bookmark_id, *, upgrade=False):
+        # Finish old reports before replacing or removing any live input.
+        sql = "SELECT * FROM analysis_reports WHERE bookmark_id=?"
+        if not upgrade:
+            sql += """ AND (instr(facts_json, '"keyframe_snapshot"')=0
+                        OR instr(facts_json, '"transcript_snapshot"')=0)"""
+        for row in db.execute(sql, (bookmark_id,)).fetchall():
             facts = json.loads(row["facts_json"])
+            facts.setdefault("source_snapshot", self._source_snapshot(db, bookmark_id, facts))
+            old = facts.get("transcript_snapshot") or {}
+            if old.get("truncated"):
+                del facts["transcript_snapshot"]
             self._snapshot_stored_inputs(db, facts, json.loads(row["chapters_json"]), bookmark_id,
                                          row["preprocess_run_id"], row["media_sha256"], row["created_at"])
-            db.execute("UPDATE analysis_reports SET facts_json=? WHERE id=?",
-                       (json.dumps(facts, ensure_ascii=False), row["id"]))
+            if old.get("truncated"):
+                # Never splice text from an unrelated replacement into a historical report.
+                recovered = facts["transcript_snapshot"]["segments"]
+                prefix = old["segments"]
+                if len(recovered) <= len(prefix) or recovered[:len(prefix)] != prefix:
+                    facts["transcript_snapshot"] = old
+            encoded = json.dumps(facts, ensure_ascii=False)
+            if encoded != row["facts_json"]:
+                db.execute("UPDATE analysis_reports SET facts_json=? WHERE id=?", (encoded, row["id"]))
+            self._index_report_row(db, dict(row, facts_json=encoded))
 
     def save_report(self, bookmark_id: int, report: dict, *,
                     expected_created_at: str | None = None,
@@ -2077,6 +2297,7 @@ class LibraryStore:
                 db, bookmark_id, expected_created_at=expected_created_at, expected_url=expected_url,
             )
 
+            facts_copy["source_snapshot"] = self._source_snapshot(db, bookmark_id, facts_copy)
             self._snapshot_stored_inputs(db, facts_copy, normalized_chapters, bookmark_id,
                                          preprocess_run_id, media_sha256)
             facts_json = json.dumps(facts_copy, ensure_ascii=False, allow_nan=False)
@@ -2148,6 +2369,7 @@ class LibraryStore:
                 ch["keyframes"] = [item for item in ch["keyframes"] if item.get("available")]
 
         cover_keyframe_url = None
+        resolved_cover = None
         if kf_snap is not None:
             cover_id = facts_obj.get("cover_keyframe_id")
             candidate_entries: list[tuple[float, int, dict]] = []
@@ -2158,6 +2380,7 @@ class LibraryStore:
             for _, kid, entry in candidate_entries:
                 snap_run = entry.get("run_id") or row["preprocess_run_id"]
                 if self._verified_analysis_file(bookmark_id, snap_run, entry.get("relpath")) is not None:
+                    resolved_cover = kid
                     cover_keyframe_url = f"/api/library/{bookmark_id}/keyframes/{kid}?report={report_id}"
                     break
         elif row["preprocess_run_id"]:
@@ -2171,6 +2394,7 @@ class LibraryStore:
                 if first_kf is not None and self._verified_analysis_file(bookmark_id, prep_row["run_id"], first_kf["relpath"]) is not None:
                     cover_keyframe_url = f"/api/library/{bookmark_id}/keyframes/{first_kf['id']}?report={report_id}"
 
+        source = facts_obj.get("source_snapshot") or {}
         public_facts = (
             facts_obj
             if include_chapters
@@ -2179,10 +2403,11 @@ class LibraryStore:
         result = {
             "id": report_id,
             "bookmark_id": bookmark_id,
-            "bookmark_title": row["bookmark_title"],
-            "bookmark_url": row["bookmark_url"],
-            "bookmark_source": row["bookmark_source"],
-            "bookmark_author": row["bookmark_author"],
+            "bookmark_removed": bool(row["bookmark_removed"]),
+            "bookmark_title": source.get("title", row["bookmark_title"]),
+            "bookmark_url": source.get("url", row["bookmark_url"]),
+            "bookmark_source": source.get("source", row["bookmark_source"]),
+            "bookmark_author": source.get("author", row["bookmark_author"]),
             "cover_keyframe_url": cover_keyframe_url,
             "preprocess_run_id": row["preprocess_run_id"],
             "media_sha256": row["media_sha256"],
@@ -2209,6 +2434,7 @@ class LibraryStore:
         }
         if include_chapters:
             result["chapters"] = chapters
+            result["cover_keyframe_id"] = resolved_cover
         return result
 
     def get_report(self, report_id: int) -> dict | None:
@@ -2217,7 +2443,8 @@ class LibraryStore:
             db.execute("BEGIN")
             row = db.execute(
                 """SELECT r.*, b.title AS bookmark_title, b.url AS bookmark_url,
-                          b.source AS bookmark_source, b.author AS bookmark_author
+                          b.source AS bookmark_source, b.author AS bookmark_author,
+                          b.id IN (SELECT bookmark_id FROM removed_bookmarks) AS bookmark_removed
                    FROM analysis_reports AS r
                    JOIN bookmarks AS b ON b.id = r.bookmark_id
                    WHERE r.id=?""",
@@ -2263,11 +2490,17 @@ class LibraryStore:
         terms = list(dict.fromkeys(part for part in re.split(r"\s+", q) if part))[:8]
         predicate, pred_params, used_fts = self._search_where_clause(terms)
 
-        current_segment = """(d.doc_type != 'transcript_segment' OR NOT EXISTS (
+        current_segment = """(d.doc_type != 'transcript_segment' OR d.report_id IS NOT NULL OR (
+            NOT EXISTS (SELECT 1 FROM search_docs snap WHERE snap.doc_type='transcript_segment'
+                AND snap.report_id IS NOT NULL AND snap.bookmark_id=d.bookmark_id
+                AND snap.start_seconds=d.start_seconds AND snap.end_seconds=d.end_seconds AND snap.body=d.body)
+            AND NOT EXISTS (
             SELECT 1 FROM bookmarks bm JOIN download_links dl ON dl.url=bm.url
             JOIN media_transcripts mt ON mt.bookmark_id=bm.id
-            WHERE bm.id=d.bookmark_id AND dl.media_sha256!='' AND dl.media_sha256!=mt.media_sha256))"""
-        base_clauses = [predicate, current_segment]
+            WHERE bm.id=d.bookmark_id AND dl.media_sha256!='' AND dl.media_sha256!=mt.media_sha256)))"""
+        # Only bookmark hits require a library card.
+        visible = "(d.doc_type != 'bookmark' OR d.bookmark_id NOT IN (SELECT bookmark_id FROM removed_bookmarks))"
+        base_clauses = [predicate, current_segment, visible]
         base_params = list(pred_params)
         if bookmark_id is not None:
             base_clauses.append("d.bookmark_id = ?")
@@ -2310,7 +2543,7 @@ class LibraryStore:
 
             if fts_match_for_rank is not None:
                 # Avoid executing the FTS5 MATCH subquery twice when joining search_docs_fts directly.
-                extra_clauses: list[str] = [current_segment]
+                extra_clauses: list[str] = [current_segment, visible]
                 extra_params: list = []
                 for term in terms:
                     if len(term) < 3:
@@ -2403,7 +2636,7 @@ class LibraryStore:
                 "chapter_id": row["chapter_id"] or None,
                 "chapter_index": row["chapter_index"],
                 "chapter_title": row["title"] if doc_type == "report_chapter" else None,
-                "segment_id": row["segment_id"],
+                "segment_id": row["snapshot_segment_id"] if row["report_id"] else row["segment_id"],
                 "start_seconds": row["start_seconds"],
                 "end_seconds": row["end_seconds"],
                 "match_field": match_field,
@@ -2435,7 +2668,7 @@ class LibraryStore:
                 "(r.title LIKE ? ESCAPE '\\' OR r.category LIKE ? ESCAPE '\\' "
                 "OR r.abstract LIKE ? ESCAPE '\\' OR r.model LIKE ? ESCAPE '\\' "
                 "OR r.provider_name LIKE ? ESCAPE '\\' OR b.title LIKE ? ESCAPE '\\' "
-                f"OR r.id IN (SELECT d.report_id FROM search_docs AS d WHERE d.doc_type IN ('report_meta', 'report_chapter') AND d.report_id IS NOT NULL AND {doc_pred}))"
+                f"OR r.id IN (SELECT d.report_id FROM search_docs AS d WHERE d.report_id IS NOT NULL AND {doc_pred}))"
             )
             args.extend([like] * 6)
             args.extend(doc_args)
@@ -2443,7 +2676,8 @@ class LibraryStore:
         with self._connect() as db:
             rows = db.execute(
                 """SELECT r.*, b.title AS bookmark_title, b.url AS bookmark_url,
-                          b.source AS bookmark_source, b.author AS bookmark_author
+                          b.source AS bookmark_source, b.author AS bookmark_author,
+                          b.id IN (SELECT bookmark_id FROM removed_bookmarks) AS bookmark_removed
                    FROM analysis_reports AS r
                    JOIN bookmarks AS b ON b.id = r.bookmark_id"""
                 + where + " ORDER BY r.created_at DESC, r.id DESC",
@@ -2451,14 +2685,27 @@ class LibraryStore:
             ).fetchall()
             return [self._hydrate_report_row(db, row, include_chapters=False) for row in rows]
 
-    def delete_report(self, report_id: int) -> bool:
+    def delete_report(self, report_id: int, *, warnings=None) -> bool:
         report_id = self._id(report_id, "分析报告")
-        bookmark_id: int | None = None
         with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT bookmark_id FROM analysis_reports WHERE id=?", (report_id,)).fetchone()
-            if row is not None:
-                bookmark_id = int(row["bookmark_id"])
-            deleted = db.execute("DELETE FROM analysis_reports WHERE id=?", (report_id,)).rowcount > 0
-        if deleted and bookmark_id is not None:
-            self.cleanup_unreferenced_analysis_runs(bookmark_id)
-        return deleted
+            if row is None:
+                return False
+            bookmark_id = row["bookmark_id"]
+            self._freeze_legacy_reports(db, bookmark_id)
+            before, _, _ = self._frame_paths(db, bookmark_id)
+            db.execute("DELETE FROM analysis_reports WHERE id=?", (report_id,))
+            remaining, _, _ = self._frame_paths(db, bookmark_id)
+            db.executemany("INSERT OR IGNORE INTO pending_frames VALUES(?,?)",
+                           ((rel, bookmark_id) for rel in before - remaining))
+            if db.execute("SELECT 1 FROM removed_bookmarks WHERE bookmark_id=?", (bookmark_id,)).fetchone():
+                self._queue_cache(db, bookmark_id)
+            db.execute("""DELETE FROM bookmarks WHERE id=?
+                AND id IN (SELECT bookmark_id FROM removed_bookmarks)
+                AND NOT EXISTS (SELECT 1 FROM analysis_reports WHERE bookmark_id=bookmarks.id)""",
+                (bookmark_id,))
+        failed = self._drain_frames(bookmark_id)
+        if failed and warnings is not None:
+            warnings.append(f"{failed} 张缓存图片未能清理，可在设置中重试。")
+        return True

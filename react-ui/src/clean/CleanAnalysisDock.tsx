@@ -39,9 +39,14 @@ function isAnalysisTerminal(task: PipelineTask): boolean {
 function phaseLabel(task: PipelineTask): string {
   if (task.status === 'queued') return '排队等待启动…';
   if (task.status === 'cancelling') return '正在取消…';
-  if (task.phase === 'preprocess') return '镜头切分与关键帧抽样';
-  if (task.phase === 'transcribe') return '本地语音 / 歌词转录';
-  if (task.phase === 'analyze') return 'AI 深度研究分析';
+  if (task.phase === 'preprocess' || task.phase === 'preprocessing') return '镜头切分与关键帧抽样';
+  if (task.phase === 'transcribe' || task.phase === 'transcribing') return '本地语音 / 歌词转录';
+  if (task.phase === 'web_search') return '联网补充背景参考';
+  if (task.phase === 'video_proxy') return '生成轻量音视频流';
+  if (task.phase === 'vision') return '视觉模型读取画面';
+  if (task.phase === 'synthesizing') return '主模型撰写研究报告';
+  if (task.phase === 'saving') return '正在保存分析报告';
+  if (task.phase === 'analyze' || task.phase === 'analyzing') return 'AI 深度研究分析';
   if (task.status === 'completed') return '分析完成';
   if (task.status === 'failed') return '分析失败';
   if (task.status === 'cancelled') return '已取消';

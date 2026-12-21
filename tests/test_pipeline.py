@@ -263,14 +263,16 @@ class PipelineApiTests(unittest.TestCase):
         _, original = run("auto")
         moved = old.rename(self.root / "same.mp4")
         store.relink_download(bid, moved)
-        steps, _ = run("auto")
+        steps, reused = run("auto")
         self.assertEqual(steps["preprocess"], "reused")
         new = self.root / "other.mp4"
         _make_synthetic_mp4(self.ffmpeg, new, duration_each=1, with_audio=True)
         item = store.relink_download(bid, new)
         self.assertNotEqual(item["download"]["id"], dl["id"])
         self.assertFalse(item["transcribed"] or item["preprocessed"])
-        self.assertFalse(store.search("uniqueoldsegment")["counts"]["transcripts"])
+        # The replacement must not expose a stale live transcript. Both saved versions stay searchable.
+        hits = store.search("uniqueoldsegment", scope="transcripts")["results"]
+        self.assertCountEqual([hit["report_id"] for hit in hits], [original["id"], reused["id"]])
         self.fake_llm.requests.clear()
         with patch("frametrace.pipeline.transcribe_video", side_effect=TranscribeError("timeout", "timed_out")):
             steps, failed = run("auto")

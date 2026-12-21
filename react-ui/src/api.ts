@@ -1,8 +1,8 @@
 import type {
   AIProvider, AIProviderInput, AIProviderModelsResponse, AIProvidersResponse, AIProviderTestResponse, AnalyzeOptions,
   Bookmark, DiscoverResponse, DownloadOptions, DownloadTask, Folder, FoldersResponse, GlobalSearchResponse,
-  Health, LibraryFilters, LibraryResponse, NativePickResponse, PipelineTask, ReportDetail, ReportExportFormat, ReportSummary,
-  SearchScope, Settings, SettingsResponse, Source, TagCatalog, TranscriptDetail, VideoItem,
+  Health, LibraryFilters, LibraryResponse, LocalAIStatus, LocalAITask, NativePickResponse, PipelineTask, ReportDetail, ReportExportFormat, ReportSummary,
+  SearchScope, StorageUsage, Settings, SettingsResponse, Source, TagCatalog, TranscriptDetail, VideoItem, WhisperDownloadSource,
 } from './types';
 
 export class ApiError extends Error {
@@ -10,7 +10,7 @@ export class ApiError extends Error {
 }
 export function isAbort(error: unknown): boolean { return error instanceof Error && error.name === 'AbortError'; }
 export function errorMessage(error: unknown): string {
-  if (error instanceof ApiError && error.code === 'tool_missing' && !error.message.includes('FFmpeg') && !error.message.includes('镜头') && !error.message.includes('转录')) return '尚未安装 yt-dlp。请在可联网的 Windows 电脑上双击项目内 setup-yt-dlp.cmd，完成后重启 FrameTrace，再点击「补全信息」。无需安装 ffmpeg。';
+  if (error instanceof ApiError && error.code === 'tool_missing' && !error.message.includes('FFmpeg') && !error.message.includes('FFprobe') && !error.message.includes('本地 AI') && !error.message.includes('镜头') && !error.message.includes('转录') && !error.message.includes('人声分离')) return '尚未安装 yt-dlp。请在可联网的 Windows 电脑上双击项目内 setup-yt-dlp.cmd，完成后重启 FrameTrace，再点击「补全信息」。无需安装 ffmpeg。';
   return error instanceof Error ? error.message : '请求失败，请重试。';
 }
 export function safeExternalUrl(value?: string | null): string | undefined {
@@ -34,7 +34,10 @@ export const api = {
   saveBookmark: (item: VideoItem) => request<{item: Bookmark; created: boolean; enriched?: boolean}>('/library', json('POST', { url: item.url, title: item.title, author: item.author, thumbnail_url: item.thumbnail_url, duration: item.duration, verified: item.verified, notes: item.notes ?? '', tags: item.tags ?? [], folder_id: item.folder_id ?? null })),
   resolveBookmark: (id: number) => request<{item: Bookmark}>(`/library/${id}/resolve`, json('POST', {})),
   updateBookmark: (id: number, patch: Partial<Pick<Bookmark, 'title' | 'notes' | 'tags' | 'folder_id'>>) => request<{item: Bookmark}>(`/library/${id}`, json('PATCH', patch)),
-  deleteBookmark: (id: number) => request<{ok: boolean}>(`/library/${id}`, { method: 'DELETE' }),
+  removal: (id: number) => request<{item: Bookmark; usage: StorageUsage}>(`/library/${id}/removal`),
+  deleteBookmark: (id: number, video_token?: string) => request<{ok: boolean; warnings: string[]}>(`/library/${id}`, json('DELETE', { video_token })),
+  storage: () => request<StorageUsage>('/storage'),
+  clearAnalysis: () => request<{failed: number; usage: StorageUsage}>('/storage/clear-analysis', json('POST', { confirm: 'clear-analysis' })),
   folders: (signal?: AbortSignal) => request<FoldersResponse>('/folders', { signal }),
   createFolder: (folder: Pick<Folder, 'name' | 'color' | 'icon'>) => request<{folder: Folder}>('/folders', json('POST', folder)),
   updateFolder: (id: number, folder: Partial<Pick<Folder, 'name' | 'color' | 'icon'>>) => request<{folder: Folder}>(`/folders/${id}`, json('PATCH', folder)),
@@ -59,7 +62,7 @@ export const api = {
   reports: (filters: { bookmark_id?: number; q?: string } = {}, signal?: AbortSignal) => request<{ reports: ReportSummary[] }>(`/reports${query(filters)}`, { signal }),
   bookmarkReports: (bookmarkId: number, signal?: AbortSignal) => request<{ bookmark_id: number; reports: ReportSummary[] }>(`/library/${bookmarkId}/reports`, { signal }),
   report: (id: number, signal?: AbortSignal) => request<{ report: ReportDetail }>(`/reports/${id}`, { signal }),
-  deleteReport: (id: number) => request<{ ok: boolean }>(`/reports/${id}`, { method: 'DELETE' }),
+  deleteReport: (id: number) => request<{ ok: boolean; warnings: string[] }>(`/reports/${id}`, { method: 'DELETE' }),
   pipelineTasks: (signal?: AbortSignal) => request<{ tasks: PipelineTask[] }>('/pipeline', { signal }),
   pipelineTask: (id: string, signal?: AbortSignal) => request<{ task: PipelineTask }>(`/pipeline/${encodeURIComponent(id)}`, { signal }),
   cancelPipeline: (id: string) => request<{ task: PipelineTask }>(`/pipeline/${encodeURIComponent(id)}/cancel`, json('POST', {})),
@@ -71,4 +74,10 @@ export const api = {
   pickDirectory: (initialDir?: string) => request<NativePickResponse>('/system/pick-directory', json('POST', initialDir ? { initial_dir: initialDir } : {})),
   pickMediaFile: (initialDir?: string) => request<NativePickResponse>('/system/pick-media-file', json('POST', initialDir ? { initial_dir: initialDir } : {})),
   relinkDownload: (id: number, path: string) => request<{ item: Bookmark }>(`/library/${id}/relink`, json('POST', { path })),
+  localAIStatus: (signal?: AbortSignal) => request<LocalAIStatus>('/local-ai', { signal }),
+  updateLocalAI: (patch: { whisper_download_source: WhisperDownloadSource }) => request<LocalAIStatus>('/local-ai', json('PATCH', patch)),
+  startLocalAISetup: (mode: 'install' | 'repair' = 'install') => request<{ task: LocalAITask; status: LocalAIStatus }>('/local-ai/setup', json('POST', { mode })),
+  downloadWhisperModel: (source?: WhisperDownloadSource) => request<{ task: LocalAITask; reused: boolean; status: LocalAIStatus }>('/local-ai/download-model', json('POST', source ? { source } : {})),
+  cancelLocalAI: () => request<{ task: LocalAITask | null; status: LocalAIStatus }>('/local-ai/cancel', json('POST', {})),
+  openLocalAIFolder: () => request<{ ok: boolean }>('/local-ai/open-folder', json('POST', {})),
 };

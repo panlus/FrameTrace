@@ -57,16 +57,47 @@ class PreprocessError(ToolError):
         super().__init__(message, code)
 
 
-def find_ffprobe(ffmpeg: Path | None = None, workspace: Path | None = None) -> Path | None:
-    resolved_ffmpeg = ffmpeg or find_ffmpeg(workspace)
-    if resolved_ffmpeg is None:
-        return None
-    probe = resolved_ffmpeg.with_name("ffprobe" + resolved_ffmpeg.suffix)
-    try:
-        if probe.is_file() and os.access(probe, os.X_OK):
-            return probe.resolve(strict=True)
-    except OSError:
-        return None
+def find_ffprobe(ffmpeg: Path | None = None, workspace: Path | None = None, path: str | None = None) -> Path | None:
+    """Probe sibling directory first, then workspace tools/ and PATH without executing anything."""
+    from .mac_app import ROOT, is_bundle, user_workspace
+
+    candidates: list[Path] = []
+    resolved_ffmpeg = ffmpeg or find_ffmpeg(workspace, path=path)
+    if resolved_ffmpeg is not None:
+        candidates.append(resolved_ffmpeg.with_name("ffprobe" + resolved_ffmpeg.suffix))
+
+    root = (workspace or ROOT).resolve()
+    if is_bundle(ROOT) and root == user_workspace(ROOT):
+        root = ROOT
+    if os.name == "nt":
+        candidates.extend([
+            root / "tools/ffprobe.exe",
+            root / "tools/ffmpeg/bin/ffprobe.exe",
+            root / "tools/ffprobe",
+            root / "tools/ffmpeg/bin/ffprobe",
+        ])
+    else:
+        candidates.extend([
+            root / "tools/ffprobe",
+            root / "tools/ffmpeg/bin/ffprobe",
+            root / "tools/ffprobe.exe",
+            root / "tools/ffmpeg/bin/ffprobe.exe",
+        ])
+    for entry in (os.environ.get("PATH", "") if path is None else path).split(os.pathsep):
+        directory = Path(entry.strip('"'))
+        if directory.is_absolute():
+            candidates.append(directory / ("ffprobe.exe" if os.name == "nt" else "ffprobe"))
+
+    seen: set[Path] = set()
+    for candidate in candidates:
+        if candidate in seen:
+            continue
+        seen.add(candidate)
+        try:
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                return candidate.resolve(strict=True)
+        except OSError:
+            continue
     return None
 
 
@@ -103,14 +134,43 @@ def analysis_capabilities(workspace: Path | None = None, *, ffmpeg: Path | None 
                 has_pyav = True
     scene_detect_ready = bool(python_exe and worker_script.is_file() and (has_pyscenedetect or has_transnetv2))
     ffmpeg_ready = bool(ffmpeg_path and ffprobe_path)
+    venv_stale = bool(DouyinAPI._venv_stale_hint(root / "tools/analysis/.venv"))
     return {
         "ffmpeg": ffmpeg_ready,
+        "ffmpeg_bin": bool(ffmpeg_path),
+        "ffprobe": bool(ffprobe_path),
+        "venv_stale": venv_stale,
         "scene_detect": scene_detect_ready,
         "pyscenedetect": has_pyscenedetect,
         "transnetv2": has_transnetv2,
         "pyav": has_pyav,
         "preprocess": ffmpeg_ready and scene_detect_ready,
     }
+
+
+def preprocess_missing_message(caps: dict, *, workspace: Path, detector: str = "auto") -> str:
+    """Return a specific, actionable Chinese diagnostic message for missing preprocessing deps."""
+    has_ffmpeg_bin = bool(caps.get("ffmpeg_bin", caps.get("ffmpeg")))
+    has_ffprobe = bool(caps.get("ffprobe", caps.get("ffmpeg")))
+    if not has_ffmpeg_bin and not has_ffprobe:
+        return "未检测到 FFmpeg 与 FFprobe，无法处理本地视频。"
+    if not has_ffmpeg_bin:
+        return "未检测到 FFmpeg，无法提取视频关键帧。"
+    if not has_ffprobe:
+        return "已检测到 FFmpeg，但缺少配套的 FFprobe（用于读取视频时长与音轨信息）。请安装完整版 FFmpeg 或将 ffprobe 放入 tools/ 目录。"
+    venv_dir = Path(workspace) / "tools/analysis/.venv"
+    stale = DouyinAPI._venv_stale_hint(venv_dir)
+    if stale or caps.get("venv_stale"):
+        return "本地 AI 运行环境（tools/analysis/.venv）来自其他设备或原 Python 已失效，请前往「设置 → 本地分析环境」点击修复。"
+    if not venv_dir.is_dir():
+        return "FFmpeg 已就绪，但尚未初始化本地 AI 分析环境（tools/analysis/.venv）。请前往「设置 → 本地分析环境」一键安装。"
+    if detector == "transnetv2" and not caps.get("transnetv2"):
+        return "当前本地 AI 环境缺少 TransNetV2 深度切镜组件，请前往「设置 → 本地分析环境」补齐或切换为自动检测。"
+    if detector.startswith("pyscenedetect") and not caps.get("pyscenedetect"):
+        return "当前本地 AI 环境缺少 PySceneDetect 组件，请前往「设置 → 本地分析环境」补齐。"
+    if not caps.get("scene_detect"):
+        return "本地 AI 环境缺少镜头切分组件（PySceneDetect / TransNetV2），请前往「设置 → 本地分析环境」一键修复。"
+    return "本地镜头切分环境未就绪，请前往「设置 → 本地分析环境」检查。"
 
 
 def _parse_rate(value: object) -> float | None:
@@ -415,7 +475,7 @@ def jpeg_dimensions(data: bytes) -> tuple[int, int] | None:
 
 def _run_owned_subprocess(args: list[str], *, cwd: Path | None = None, env: dict[str, str] | None = None,
                           stdin_data: bytes | None = None, timeout: float = 60.0,
-                          cancel_check=None, on_process=None) -> tuple[int, bytes, bytes]:
+                          cancel_check=None, on_process=None, on_stderr_line=None) -> tuple[int, bytes, bytes]:
     """Run a child process inside a Windows Job Object with cancellation and bounded timeout."""
     process = subprocess.Popen(
         args,
@@ -435,8 +495,14 @@ def _run_owned_subprocess(args: list[str], *, cwd: Path | None = None, env: dict
 
     def drain(stream, bucket: list[bytes], limit: int, counter_name: str):
         nonlocal stdout_size, stderr_size
+        import codecs
+
+        decoder = codecs.getincrementaldecoder("utf-8")("replace") if (counter_name == "stderr" and on_stderr_line is not None) else None
+        pending_line = ""
         try:
-            while chunk := stream.read(65536):
+            read_fn = getattr(stream, "read1", stream.read)
+            read_size = 4096 if (counter_name == "stderr" and on_stderr_line is not None) else 65536
+            while chunk := read_fn(read_size):
                 current = stdout_size if counter_name == "stdout" else stderr_size
                 if current < limit:
                     take = chunk[:limit - current]
@@ -445,6 +511,28 @@ def _run_owned_subprocess(args: list[str], *, cwd: Path | None = None, env: dict
                     stdout_size += len(chunk)
                 else:
                     stderr_size += len(chunk)
+                if decoder is not None and on_stderr_line is not None:
+                    text = decoder.decode(chunk, final=False)
+                    if text:
+                        pending_line += text
+                        while "\n" in pending_line:
+                            line, pending_line = pending_line.split("\n", 1)
+                            line = line.rstrip("\r")
+                            if line:
+                                try:
+                                    on_stderr_line(line)
+                                except Exception:
+                                    pass
+                        if len(pending_line) > 32768:
+                            pending_line = pending_line[-8192:]
+            if decoder is not None and on_stderr_line is not None:
+                tail = pending_line + decoder.decode(b"", final=True)
+                tail = tail.strip()
+                if tail:
+                    try:
+                        on_stderr_line(tail)
+                    except Exception:
+                        pass
         except OSError:
             pass
         finally:
@@ -882,6 +970,9 @@ class PreprocessManager:
             scene_ready = bool(has_py and (has_psd or has_tn))
             return {
                 "ffmpeg": ffmpeg_ready,
+                "ffmpeg_bin": bool(ffmpeg_path),
+                "ffprobe": bool(ffprobe_path),
+                "venv_stale": bool(DouyinAPI._venv_stale_hint(self.workspace / "tools/analysis/.venv")),
                 "scene_detect": scene_ready,
                 "pyscenedetect": has_psd,
                 "transnetv2": has_tn,
@@ -923,14 +1014,12 @@ class PreprocessManager:
         _, download_record, media_path = resolved
 
         caps = self.capabilities()
-        if not caps["ffmpeg"]:
-            raise PreprocessError("未检测到 FFmpeg/FFprobe，预处理暂不可用。", "tool_missing")
-        if not caps["scene_detect"]:
-            raise PreprocessError("未检测到本地镜头检测环境（tools/analysis/.venv），预处理暂不可用。", "tool_missing")
+        if not caps["ffmpeg"] or not caps["scene_detect"]:
+            raise PreprocessError(preprocess_missing_message(caps, workspace=self.workspace, detector=detector), "tool_missing")
         if detector == "transnetv2" and not caps["transnetv2"]:
-            raise PreprocessError("当前环境未安装 TransNetV2，无法使用深度切分。", "tool_missing")
+            raise PreprocessError(preprocess_missing_message(caps, workspace=self.workspace, detector=detector), "tool_missing")
         if detector.startswith("pyscenedetect") and not caps["pyscenedetect"]:
-            raise PreprocessError("当前环境未安装 PySceneDetect。", "tool_missing")
+            raise PreprocessError(preprocess_missing_message(caps, workspace=self.workspace, detector=detector), "tool_missing")
 
         current_sha = compute_media_sha256(media_path)
         existing = self.store.get_preprocess(bookmark_id)

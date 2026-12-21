@@ -129,13 +129,13 @@ export function CleanCard({ item, folders, task, actions, busy, cardError, onSav
         </div>
         <h3 className="m-0 line-clamp-2 text-base font-semibold leading-snug" title={item.title}>{url ? <a className="clean-source-title" data-ft-original href={url} target="_blank" rel="noopener noreferrer">{item.title}</a> : item.title}</h3>
         <div className="flex min-w-0 items-center justify-between gap-2 text-xs text-muted-foreground">
-          <span className="min-w-0 truncate" title={item.author || undefined}>{item.author || '作者待解析'}</span>
+          <span className="clean-selectable min-w-0 truncate" title={item.author || undefined}>{item.author || '作者待解析'}</span>
           {(!item.verified || busy) && <span className="flex shrink-0 items-center gap-1"><span role="status">{busy ? '更新中…' : '未验证'}</span>{onResolve && <Button size="icon-xs" type="button" variant="ghost" className="clean-hit-expand rounded-md" disabled={busy} onClick={onResolve} aria-label="重新补全元数据" title="重新补全元数据（不下载视频）"><RefreshCw size={13} /></Button>}</span>}
         </div>
         <div className="flex flex-wrap gap-x-2 text-xs text-muted-foreground">{savedAt && <time dateTime={savedAt} title={savedAt}>{savedAt.slice(0, 10)}</time>}{publishedDay && <span>视频发布 <time dateTime={publication!}>{publishedDay}</time></span>}</div>
       </CardHeader>
       <CardContent className="grid min-w-0 gap-1.5 px-3.5">
-        {description && <p className="m-0 line-clamp-2 text-xs leading-5 text-muted-foreground" title={description}>{description}</p>}
+        {description && <p className="clean-selectable m-0 line-clamp-2 text-xs leading-5 text-muted-foreground" title={description}>{description}</p>}
         {item.tags && item.tags.length > 0 && <div className="flex min-w-0 flex-wrap gap-1">{item.tags.map(tag => onTag ? <TagChip key={tag} tag={tag} label={`筛选标签 ${tag}`} onClick={() => onTag(tag)} /> : <Badge key={tag} variant="secondary">{tag}</Badge>)}</div>}
         {currentTask && currentTask.status !== 'completed' && <div role="status">{inProgress ? <HaloProgress indicatorClassName="from-cyan-300 to-sky-400" {...progressPresentation(currentTask)} /> : <p className="m-0 line-clamp-2 text-xs text-muted-foreground" title={currentTask.message}>{currentTask.message}</p>}</div>}
         <DownloadGuide task={currentTask} actions={actions} disabled={busy || inProgress} />
@@ -217,8 +217,8 @@ export function CleanCard({ item, folders, task, actions, busy, cardError, onSav
       <div className="mt-3 grid min-w-0 gap-3 text-sm text-foreground">
       <p className="m-0">{item.title}</p>
       {item.published_at && <time dateTime={item.published_at} className="text-xs text-muted-foreground tabular-nums">{item.published_at}</time>}
-      {(item.description_snippet || item.summary) && <p className="m-0 whitespace-pre-wrap text-xs text-muted-foreground">{item.description_snippet || item.summary}</p>}
-      {item.notes && <p className="m-0 whitespace-pre-wrap text-xs">{item.notes}</p>}
+      {(item.description_snippet || item.summary) && <p className="clean-selectable m-0 whitespace-pre-wrap text-xs text-muted-foreground">{item.description_snippet || item.summary}</p>}
+      {item.notes && <p className="clean-selectable m-0 whitespace-pre-wrap text-xs">{item.notes}</p>}
       <div className="flex flex-wrap gap-1.5">{item.tags?.map(tag => <Button size="xs" key={tag} type="button" variant="outline" className="rounded-md" disabled={!onTag} onClick={() => onTag?.(tag)}>{tag}</Button>)}</div>
       {onFolder && <FolderChoice neutral folders={folders} value={item.folder_id ?? null} disabled={busy} onChange={onFolder} />}
       {task && task.status !== 'completed' && <p className="m-0 text-xs text-muted-foreground">{task.message}</p>}

@@ -255,7 +255,12 @@ def _prepare_chapters_with_frames(store: LibraryStore, report: dict) -> tuple[li
     all_assets: list[dict] = []
     seen_assets: dict[int, dict] = {}
 
+    snapshot = (report.get("facts") or {}).get("keyframe_snapshot") or {}
     for chapter in report.get("chapters") or []:
+        expected = {kid for kid in chapter.get("keyframe_ids", []) if str(kid) in snapshot}
+        available = {frame["id"] for frame in chapter.get("keyframes", []) if frame.get("available")}
+        if expected - available:
+            raise ExportError("asset_missing", "报告配图缺失或无法读取，请检查分析目录后重试。")
         frames: list[dict] = []
         for kf in chapter.get("keyframes") or []:
             if not kf.get("available"):
@@ -272,7 +277,7 @@ def _prepare_chapters_with_frames(store: LibraryStore, report: dict) -> tuple[li
                 report_id = report.get("id") if isinstance(report.get("id"), int) else None
                 found = store.get_keyframe_path(bookmark_id, kf_id, report_id=report_id)
                 if found is None:
-                    continue
+                    raise ExportError("asset_missing", "报告配图已不可用，导出已停止。")
                 path, _ = found
                 ts_slug = format_timecode_slug(kf.get("timestamp_seconds"))
                 asset_name = f"fig-{fno:02d}-{ts_slug}.jpg"
@@ -291,6 +296,14 @@ def _prepare_chapters_with_frames(store: LibraryStore, report: dict) -> tuple[li
                 all_assets.append(asset)
             frames.append({**asset, "figure_no": fno})
         chapters_prepared.append({"chapter": chapter, "frames": frames})
+    # Chapter assets already travel with the export. Include a separate cover
+    # only when it would otherwise be omitted.
+    cover = report.get("cover_keyframe_id")
+    if cover and cover not in seen_assets:
+        found = store.get_keyframe_path(bookmark_id, cover, report_id=report["id"])
+        if found is None:
+            raise ExportError("asset_missing", "报告封面不可用，请检查文件。")
+        all_assets.append({"path": found[0], "asset_name": "cover.jpg", "asset_rel": "assets/cover.jpg", "cover": True})
     return chapters_prepared, all_assets
 
 
@@ -359,6 +372,8 @@ def render_report_markdown(
     lines.append(f"# {report['title']}")
     lines.append("")
 
+    if with_images and any(asset.get("cover") for asset in assets):
+        lines.extend(["![报告封面](assets/cover.jpg)", ""])
     meta_items = _facts_summary_items(report)
     if meta_items:
         lines.append("| 项目 | 内容 |")
@@ -525,8 +540,8 @@ def export_markdown_zip(store: LibraryStore, report_id: int, *, include_transcri
             path: Path = asset["path"]
             try:
                 img_bytes = path.read_bytes()
-            except OSError:
-                continue
+            except OSError as exc:
+                raise ExportError("asset_read", "无法读取报告配图，导出已停止。") from exc
             # JPEG is already compressed; ZIP_STORED avoids wasted CPU.
             zf.writestr(f"{stem}/{asset['asset_rel']}", img_bytes, compress_type=zipfile.ZIP_STORED)
     filename = f"{stem}.zip"
@@ -1243,8 +1258,8 @@ def build_report_print_html(
         dst = assets_out / asset["asset_name"]
         try:
             shutil.copyfile(src, dst)
-        except OSError:
-            pass
+        except OSError as exc:
+            raise ExportError("asset_read", "无法复制报告配图，导出已停止。") from exc
 
     esc = html.escape
     facts = report.get("facts") if isinstance(report.get("facts"), dict) else {}
@@ -1305,6 +1320,8 @@ def build_report_print_html(
             byline_html = f"{byline_html}<br>{link_html}" if byline_html else link_html
         parts.append(f'<p class="paper-byline">{byline_html}</p>')
     parts.append("</header>")
+    if any(asset.get("cover") for asset in assets):
+        parts.append('<figure><img src="assets/cover.jpg" alt="报告封面"></figure>')
 
     abstract_text = str(report.get("abstract") or "").strip()
     tags = [str(t).strip() for t in (report.get("suggested_tags") or []) if str(t).strip()]

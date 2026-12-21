@@ -47,6 +47,7 @@ from frametrace.export_report import (
     export_pdf_file,
 )
 from frametrace.native_dialogs import DialogError, pick_directory, pick_media_file
+from frametrace.local_ai import LocalAIError, LocalAIManager
 from frametrace.pipeline import PipelineError, PipelineManager
 from frametrace.preprocess import PreprocessError, PreprocessManager
 from frametrace.settings import SettingsError, SettingsStore, local_directory, windows_directory
@@ -209,12 +210,33 @@ class FrameTraceServer(ThreadingHTTPServer):
             self.downloads.set_quality(configured["download_quality"])
         except (SettingsError, ValueError, OSError):
             pass
+        self._coord_lock = threading.RLock()
         self.preprocess = PreprocessManager(data_dir / "analysis", self.store, state)
         self.transcribe = TranscribeManager(data_dir, self.store, state)
         self.analyzer = AnalyzeManager(self.store, self.ai_providers)
-        self.pipeline = PipelineManager(data_dir, self.store, self.ai_providers, self.preprocess, self.transcribe, state)
+        self.local_ai = LocalAIManager(
+            data_dir,
+            state,
+            app_root=WORKSPACE,
+            busy_check=self._has_active_analysis,
+            coord_lock=self._coord_lock,
+        )
+        self.pipeline = PipelineManager(
+            data_dir,
+            self.store,
+            self.ai_providers,
+            self.preprocess,
+            self.transcribe,
+            state,
+            local_ai_mgr=self.local_ai,
+            coord_lock=self._coord_lock,
+        )
         # Never expose an all-interface or configurable host argument.
         super().__init__(("127.0.0.1", port), Handler)
+
+    def _has_active_analysis(self) -> bool:
+        managers = (self.pipeline, self.analyzer, self.preprocess, self.transcribe)
+        return any(t["status"] in ("queued", "running", "cancelling") for manager in managers for t in manager.list())
 
     def apply_download_directory(self, directory: str | Path, *, ignore_invalid: bool = False) -> Path:
         try:
@@ -228,6 +250,7 @@ class FrameTraceServer(ThreadingHTTPServer):
         return resolved
 
     def server_close(self):
+        self.local_ai.close()
         self.pipeline.close()
         self.analyzer.close()
         self.transcribe.close()
@@ -453,6 +476,67 @@ class Handler(BaseHTTPRequestHandler):
             self._json(self.server.updates.status())
         elif method == "POST" and path == "/api/updates":
             self._json(self.server.updates.perform(self._body()))
+        elif method == "GET" and path == "/api/storage":
+            self._json(self.server.store.storage_usage())
+        elif method == "POST" and path == "/api/storage/clear-analysis":
+            if query or self._body() != {"confirm": "clear-analysis"}:
+                raise APIError(400, "invalid_input", "请先确认清理分析缓存。")
+            if self.server._has_active_analysis():
+                raise APIError(409, "busy", "正在分析视频，请在任务结束后再清理。")
+            failed = self.server.store.clear_analysis_cache()
+            self._json({"failed": failed, "usage": self.server.store.storage_usage()})
+        elif method == "GET" and (match := re.fullmatch(r"/api/library/([1-9][0-9]{0,15})/removal", path)):
+            item = self.server.store.get(int(match[1]))
+            usage = self.server.store.storage_usage(int(match[1])) if item else None
+            if not usage:
+                raise APIError(404, "not_found", "此收藏不存在或已删除。")
+            self._json({"item": item, "usage": usage})
+        elif method == "GET" and path == "/api/local-ai":
+            self._json(self.server.local_ai.status())
+        elif method == "PATCH" and path == "/api/local-ai":
+            self._json(self.server.local_ai.update_config(self._body()))
+        elif method == "POST" and path == "/api/local-ai/setup":
+            if query:
+                raise APIError(400, "invalid_input", "初始化请求不接受查询参数。")
+            body = self._body()
+            if set(body) - {"mode"}:
+                raise APIError(400, "invalid_input", "仅支持 mode 参数（install 或 repair）。")
+            mode = body.get("mode", "install")
+            try:
+                task = self.server.local_ai.start_setup(mode=mode)
+            except LocalAIError as exc:
+                status = {"busy": 409, "closing": 503, "script_missing": 500}.get(exc.code, 500)
+                raise APIError(status, exc.code, str(exc)) from exc
+            self._json({"task": task, "status": self.server.local_ai.status()}, 202)
+        elif method == "POST" and path == "/api/local-ai/download-model":
+            if query:
+                raise APIError(400, "invalid_input", "模型下载不接受查询参数。")
+            body = self._body()
+            if set(body) - {"source"}:
+                raise APIError(400, "invalid_input", "仅支持可选 source 参数。")
+            try:
+                task, reused = self.server.local_ai.start_model_download(source=body.get("source"))
+            except LocalAIError as exc:
+                status = {"busy": 409, "closing": 503}.get(exc.code, 500)
+                raise APIError(status, exc.code, str(exc)) from exc
+            self._json({"task": task, "reused": reused, "status": self.server.local_ai.status()}, 200 if reused else 202)
+        elif method == "POST" and path == "/api/local-ai/cancel":
+            if query or self._body():
+                raise APIError(400, "invalid_input", "取消请求不接受额外参数。")
+            task = self.server.local_ai.cancel()
+            self._json({"task": task, "status": self.server.local_ai.status()})
+        elif method == "POST" and path == "/api/local-ai/open-folder":
+            if query or self._body():
+                raise APIError(400, "invalid_input", "打开目录不接受额外参数。")
+            if sys.platform not in ("win32", "darwin"):
+                raise APIError(501, "open_unsupported", "仅支持 Windows 与 macOS 本机打开目录。")
+            try:
+                ok = self.server.local_ai.open_folder()
+            except (OSError, ValueError):
+                raise APIError(500, "open_failed", "无法打开本地 AI 缓存目录，请检查目录权限。") from None
+            if not ok:
+                raise APIError(500, "open_failed", "系统无法打开本地 AI 缓存目录。")
+            self._json({"ok": True})
         elif method == "GET" and path == "/api/settings":
             self._json(self.server.settings.get())
         elif method == "PATCH" and path == "/api/settings":
@@ -585,10 +669,10 @@ class Handler(BaseHTTPRequestHandler):
         elif method == "GET" and (match := re.fullmatch(r"/api/library/([1-9][0-9]{0,15})/thumbnail", path)):
             if query:
                 raise APIError(400, "invalid_input", "封面只接受已保存收藏的 ID，不接受链接或查询参数。")
-            item = self.server.store.get(int(match[1]))
+            item = self.server.store.get(int(match[1]), include_removed=True)
             if item is None:
                 raise APIError(404, "not_found", "此收藏不存在或已删除。")
-            media_info = self.server.store.bookmark_download_media(item["id"])
+            media_info = self.server.store.bookmark_download_media(item["id"], include_removed=True)
             fallback_media = media_info[2] if media_info else None
             if not item.get("thumbnail_url") and fallback_media is None:
                 raise APIError(404, "thumbnail_missing", "此收藏暂无可用封面，请先补全信息。")
@@ -611,10 +695,10 @@ class Handler(BaseHTTPRequestHandler):
         elif method == "GET" and (match := re.fullmatch(r"/api/library/([1-9][0-9]{0,15})/thumbnail/local", path)):
             if query:
                 raise APIError(400, "invalid_input", "本地封面回退不接受查询参数。")
-            item = self.server.store.get(int(match[1]))
+            item = self.server.store.get(int(match[1]), include_removed=True)
             if item is None:
                 raise APIError(404, "not_found", "此收藏不存在或已删除。")
-            media_info = self.server.store.bookmark_download_media(item["id"])
+            media_info = self.server.store.bookmark_download_media(item["id"], include_removed=True)
             if not media_info:
                 raise APIError(404, "thumbnail_missing", "此收藏暂无已下载的本地视频。")
             try:
@@ -631,14 +715,20 @@ class Handler(BaseHTTPRequestHandler):
             elif method == "PATCH":
                 item = self.server.store.update(item_id, self._body())
             else:
+                body = self._body() if self.headers.get("Content-Length", "0") != "0" else {}
+                token = body.get("video_token")
+                if query or (body and (set(body) != {"video_token"} or not isinstance(token, str)
+                                       or not re.fullmatch(r"[a-f0-9]{64}", token))):
+                    raise APIError(400, "invalid_input", "请重新确认要移除的收藏和本地视频。")
+                warnings = []
                 self.server.pipeline.cancel_for_bookmark(item_id)
                 self.server.analyzer.cancel_for_bookmark(item_id)
                 self.server.preprocess.cancel_for_bookmark(item_id)
                 self.server.transcribe.cancel_for_bookmark(item_id)
-                item = self.server.store.delete(item_id)
+                item = self.server.store.delete(item_id, video_token=token, warnings=warnings)
             if not item:
                 raise APIError(404, "not_found", "此收藏不存在或已删除。")
-            self._json({"ok": True} if method == "DELETE" else {"item": item})
+            self._json({"ok": True, "warnings": warnings} if method == "DELETE" else {"item": item})
         elif method == "GET" and path == "/api/downloads":
             self._json({"tasks": self.server.downloads.list()})
         elif method == "POST" and path == "/api/downloads":
@@ -693,7 +783,10 @@ class Handler(BaseHTTPRequestHandler):
             if set(data) - allowed:
                 raise APIError(400, "invalid_input", "预处理参数仅支持 detector、max_keyframe_interval、threshold 和 force。")
             try:
-                task = self.server.preprocess.start(int(match[1]), **data)
+                with self.server._coord_lock:
+                    if self.server.local_ai.is_setup_busy():
+                        raise PreprocessError("本地 AI 环境正在安装或修复，请等待完成后再执行镜头切分。", "busy")
+                    task = self.server.preprocess.start(int(match[1]), **data)
             except PreprocessError as exc:
                 status = {
                     "not_found": 404,
@@ -708,7 +801,7 @@ class Handler(BaseHTTPRequestHandler):
             if query:
                 raise APIError(400, "invalid_input", "读取预处理结果不接受查询参数。")
             item_id = int(match[1])
-            if self.server.store.get(item_id) is None:
+            if self.server.store.get(item_id, include_removed=True) is None:
                 raise APIError(404, "not_found", "此收藏不存在或已删除。")
             analysis = self.server.store.get_preprocess(item_id)
             self._json({"bookmark_id": item_id, "preprocessed": analysis is not None, "analysis": analysis})
@@ -753,7 +846,10 @@ class Handler(BaseHTTPRequestHandler):
             if set(data) - allowed:
                 raise APIError(400, "invalid_input", "转录参数仅支持 mode、model、language 和 force。")
             try:
-                task = self.server.transcribe.start(int(match[1]), **data)
+                with self.server._coord_lock:
+                    if self.server.local_ai.is_setup_busy():
+                        raise TranscribeError("本地 AI 环境正在安装或修复，请等待完成后再执行语音转录。", "busy")
+                    task = self.server.transcribe.start(int(match[1]), **data)
             except TranscribeError as exc:
                 status = {
                     "not_found": 404,
@@ -768,7 +864,7 @@ class Handler(BaseHTTPRequestHandler):
             if query:
                 raise APIError(400, "invalid_input", "读取转录结果不接受查询参数。")
             item_id = int(match[1])
-            if self.server.store.get(item_id) is None:
+            if self.server.store.get(item_id, include_removed=True) is None:
                 raise APIError(404, "not_found", "此收藏不存在或已删除。")
             transcript = self.server.store.get_transcript(item_id)
             self._json({"bookmark_id": item_id, "transcribed": transcript is not None, "transcript": transcript})
@@ -903,7 +999,7 @@ class Handler(BaseHTTPRequestHandler):
             if query:
                 raise APIError(400, "invalid_input", "查询收藏报告不接受查询参数。")
             item_id = int(match[1])
-            if self.server.store.get(item_id) is None:
+            if self.server.store.get(item_id, include_removed=True) is None:
                 raise APIError(404, "not_found", "此收藏不存在或已删除。")
             self._json({"bookmark_id": item_id, "reports": self.server.store.list_reports(bookmark_id=item_id)})
         elif method == "GET" and path == "/api/reports":
@@ -954,9 +1050,10 @@ class Handler(BaseHTTPRequestHandler):
                     raise APIError(404, "not_found", "此分析报告不存在或已删除。")
                 self._json({"report": report})
             else:
-                if not self.server.store.delete_report(rid):
+                warnings = []
+                if not self.server.store.delete_report(rid, warnings=warnings):
                     raise APIError(404, "not_found", "此分析报告不存在或已删除。")
-                self._json({"ok": True})
+                self._json({"ok": True, "warnings": warnings})
         elif method == "GET" and path == "/api/analysis-jobs":
             self._json({"tasks": self.server.analyzer.list()})
         elif method == "POST" and (match := re.fullmatch(r"/api/analysis-jobs/([a-f0-9]{32})/cancel", path)):

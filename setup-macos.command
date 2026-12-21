@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR"
 
 echo "============================================================"
-echo " FrameTrace 帧迹 v1.1.6 · macOS 一键环境初始化"
+echo " FrameTrace 帧迹 v1.1.7 · macOS 一键环境初始化"
 echo "============================================================"
 
 if command -v brew >/dev/null 2>&1; then

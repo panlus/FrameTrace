@@ -32,7 +32,7 @@ def _tiny_jpeg_bytes() -> bytes:
     )
 
 
-def _seed_full_fixture(store: LibraryStore) -> dict:
+def _seed_full_fixture(store: LibraryStore, *, media_sha256: str = "b" * 64) -> dict:
     bm, _ = store.save(video(
         url="https://www.youtube.com/watch?v=m6search001",
         title="赛博工业光影与三维空间研究",
@@ -53,7 +53,7 @@ def _seed_full_fixture(store: LibraryStore) -> dict:
     prep, _ = store.save_preprocess(bid, {
         "run_id": run_id,
         "media_relpath": "fixture/demo.mp4",
-        "media_sha256": "b" * 64,
+        "media_sha256": media_sha256,
         "duration_seconds": 95.0,
         "width": 1920,
         "height": 1080,
@@ -98,7 +98,7 @@ def _seed_full_fixture(store: LibraryStore) -> dict:
         "status": "completed",
         "mode": "speech",
         "media_relpath": "fixture/demo.mp4",
-        "media_sha256": "b" * 64,
+        "media_sha256": media_sha256,
         "duration_seconds": 95.0,
         "has_audio": True,
         "language": "zh",
@@ -113,7 +113,7 @@ def _seed_full_fixture(store: LibraryStore) -> dict:
 
     report = store.save_report(bid, {
         "preprocess_run_id": run_id,
-        "media_sha256": "b" * 64,
+        "media_sha256": media_sha256,
         "provider_name": "Gemini",
         "model": "models/gemini-4-carbon",
         "pipeline_mode": "single_vlm",

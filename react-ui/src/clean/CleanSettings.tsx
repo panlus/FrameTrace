@@ -1,13 +1,15 @@
 import { AnimatePresence } from 'motion/react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { SlidersHorizontal, FolderOutput, FolderOpen, Sparkles, Plus, PlugZap, Star, Pencil, Trash2, RefreshCw } from 'lucide-react';
+import { storageSize } from './storageSize';
+import { HardDrive, SlidersHorizontal, FolderOutput, FolderOpen, Sparkles, Plus, PlugZap, Star, Pencil, Trash2, RefreshCw, Cpu, Download, Wrench } from 'lucide-react';
 import type { useUpdates } from './useUpdates';
 import { api, errorMessage, isAbort } from '../api';
 import { Badge } from '../components/ui/badge';
 import { Card, CardHeader, CardContent } from '../components/ui/card';
+import { HaloProgress } from '../components/ui/halo-progress';
 import { HaloSwitch } from '../components/ui/halo-switch';
 import { Button } from '../components/ui/button';
-import type { AIProvider, AIProviderInput, AIProviderModelInfo, AIProviderPreset, Notify, Settings, SettingsResponse } from '../types';
+import type { StorageUsage, AIProvider, AIProviderInput, AIProviderModelInfo, AIProviderPreset, LocalAIStatus, Notify, Settings, SettingsResponse, WhisperDownloadSource } from '../types';
 import { BeamHover, HaloButton, Choice, CleanDialog, DialogFormActions, SegmentedStrip, useBeamPalette, type BeamPalette } from './CleanControls';
 
 interface ProviderFormState {
@@ -55,6 +57,343 @@ function emptyProviderForm(presets: AIProviderPreset[], isFirst: boolean): Provi
 function isLoopbackBaseUrl(url: string): boolean {
   const value = url.trim().toLowerCase();
   return value.startsWith('http://127.0.0.1:') || value.startsWith('http://localhost:') || value.startsWith('http://[::1]:');
+}
+
+function StorageSection({ notify, reload }: { notify: Notify; reload: () => void }) {
+  const [usage, setUsage] = useState<StorageUsage | null>(null);
+  const [confirm, setConfirm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const refresh = useCallback(async () => {
+    setBusy(true);
+    setError('');
+    try { setUsage(await api.storage()); }
+    catch (reason) { setError(errorMessage(reason)); }
+    finally { setBusy(false); }
+  }, []);
+  useEffect(() => { void refresh(); }, [refresh]);
+  async function clear() {
+    setBusy(true);
+    try {
+      const result = await api.clearAnalysis();
+      setUsage(result.usage);
+      setConfirm(false);
+      reload();
+      if (result.failed) notify(`${result.failed} 张缓存图片未能清理，请检查文件占用和权限后重试。`, 'error');
+      else notify('已清理分析缓存，报告和配图已保留。', 'success');
+    } catch (reason) { notify(errorMessage(reason), 'error'); }
+    finally { setBusy(false); }
+  }
+  return <Card className="clean-settings-group lg:grid">
+    <CardHeader><h2><HardDrive aria-hidden="true" size={18} />存储空间</h2>
+      <p>仅统计已关联且能找到的视频。<strong className="font-bold text-primary">共用图片只计一次</strong>。数据库按内容大小估算，实际释放的空间可能较少。</p>
+    </CardHeader>
+    <CardContent className="grid max-w-md gap-3.5">
+      {error && <p role="alert">{error}</p>}
+      {usage ? <dl className="grid gap-3 text-sm">
+        {Object.entries({ '本地视频': usage.video_bytes, '研究报告及配图': usage.report_bytes, '可清理的分析缓存': usage.cache_bytes }).map(([label, bytes]) =>
+          <div key={label} className="flex items-center justify-between gap-3"><dt>{label}</dt>
+            <dd className="font-bold text-primary tabular-nums">{storageSize(bytes)}</dd></div>)}
+      </dl> : busy && <p role="status">正在统计…</p>}
+      <div className="flex flex-wrap gap-3">
+        <Button type="button" size="sm" variant="outline" disabled={busy || !usage?.cache_bytes} onClick={() => setConfirm(true)}>清理分析缓存</Button>
+        <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => void refresh()}><RefreshCw size={14} />重新统计</Button>
+      </div>
+    </CardContent>
+    <AnimatePresence initial={false}>{confirm && usage && <CleanDialog title="清理分析缓存" compact busy={busy} onClose={() => setConfirm(false)}>
+      <div className="grid gap-2 text-sm text-muted-foreground">
+        <p>将清理全库约 <strong className="font-bold text-primary">{storageSize(usage.cache_bytes)}</strong> 的分析缓存。</p>
+        <p><strong className="font-bold text-primary">研究报告和配图</strong>都会保留，收藏和本地视频不受影响。</p>
+        <p>再次分析时可能需要<strong className="font-bold text-primary">重新切分和转录</strong>。</p>
+      </div>
+      <footer className="clean-dialog-actions flex flex-wrap items-center justify-end gap-3 border-t border-border pt-4">
+        <Button type="button" variant="outline" disabled={busy} onClick={() => setConfirm(false)}>取消</Button>
+        <Button type="button" variant="destructive" className="clean-danger-btn rounded-lg px-4" disabled={busy} onClick={() => void clear()}>确认清理</Button>
+      </footer>
+    </CleanDialog>}</AnimatePresence>
+  </Card>;
+}
+
+const whisperSourceItems: { value: WhisperDownloadSource; label: string }[] = [
+  { value: 'auto', label: '自动（推荐）' },
+  { value: 'modelscope', label: '魔搭社区' },
+  { value: 'hf_mirror', label: 'HF 镜像' },
+  { value: 'huggingface', label: 'HF 官方' },
+];
+
+function formatSpeed(bps: number | null | undefined): string {
+  if (typeof bps !== 'number' || !Number.isFinite(bps) || bps <= 0) return '';
+  if (bps >= 1048576) return `${(bps / 1048576).toFixed(1)} MiB/s`;
+  if (bps >= 1024) return `${(bps / 1024).toFixed(0)} KiB/s`;
+  return `${Math.round(bps)} B/s`;
+}
+
+function LocalAISection({ notify, reload }: { notify: Notify; reload: () => void }) {
+  const [status, setStatus] = useState<LocalAIStatus | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [confirmRepair, setConfirmRepair] = useState(false);
+
+  const load = useCallback(async (signal?: AbortSignal) => {
+    setError('');
+    try {
+      const next = await api.localAIStatus(signal);
+      if (!signal?.aborted) setStatus(next);
+    } catch (reason) {
+      if (!signal?.aborted && !isAbort(reason)) setError(errorMessage(reason));
+    } finally {
+      if (!signal?.aborted) setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void load(controller.signal);
+    return () => controller.abort();
+  }, [load]);
+
+  const activeTask = status?.task && ['queued', 'running', 'cancelling'].includes(status.task.status) ? status.task : null;
+  const activeTaskId = activeTask?.id ?? null;
+  const lastTaskId = useRef<string | null>(null);
+  const reloadRef = useRef(reload);
+  reloadRef.current = reload;
+  const notifyRef = useRef(notify);
+  notifyRef.current = notify;
+
+  useEffect(() => {
+    if (!activeTaskId) return;
+    lastTaskId.current = activeTaskId;
+    let cancelled = false;
+    let timer: number | undefined;
+    const controller = new AbortController();
+    const poll = async () => {
+      try {
+        const next = await api.localAIStatus(controller.signal);
+        if (cancelled) return;
+        setStatus(next);
+        const done = next.task && !['queued', 'running', 'cancelling'].includes(next.task.status);
+        if (done && next.task) {
+          if (lastTaskId.current === next.task.id) {
+            lastTaskId.current = null;
+            reloadRef.current();
+            if (next.task.status === 'completed') notifyRef.current(next.task.message, 'success');
+            else if (next.task.status === 'failed') notifyRef.current(next.task.message, 'error');
+            else if (next.task.status === 'cancelled') notifyRef.current(next.task.message, 'info');
+          }
+          return;
+        }
+      } catch {
+        if (cancelled) return;
+      }
+      if (!cancelled) timer = window.setTimeout(() => { void poll(); }, 900);
+    };
+    timer = window.setTimeout(() => { void poll(); }, 900);
+    return () => {
+      cancelled = true;
+      controller.abort();
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [activeTaskId]);
+
+  async function runSetup(mode: 'install' | 'repair') {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const res = await api.startLocalAISetup(mode);
+      setStatus(res.status);
+      setConfirmRepair(false);
+      notify(mode === 'repair' ? '已开始重新初始化本地 AI 环境…' : '已开始后台初始化本地 AI 环境…', 'info');
+    } catch (reason) {
+      const msg = errorMessage(reason);
+      setError(msg);
+      notify(msg, 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function runDownloadModel() {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const res = await api.downloadWhisperModel();
+      setStatus(res.status);
+      if (res.reused) notify('默认语音模型 large-v3-turbo 已就绪，无需重复下载。', 'success');
+      else notify('已开始在后台下载默认语音模型 large-v3-turbo…', 'info');
+    } catch (reason) {
+      const msg = errorMessage(reason);
+      setError(msg);
+      notify(msg, 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function cancelTask() {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const res = await api.cancelLocalAI();
+      setStatus(res.status);
+      notify('已请求取消本地 AI 任务。', 'info');
+    } catch (reason) {
+      notify(errorMessage(reason), 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function updateSource(source: WhisperDownloadSource) {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const next = await api.updateLocalAI({ whisper_download_source: source });
+      setStatus(next);
+      notify('语音模型下载源已保存。', 'success');
+    } catch (reason) {
+      notify(errorMessage(reason), 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function openFolder() {
+    try {
+      await api.openLocalAIFolder();
+    } catch (reason) {
+      notify(errorMessage(reason), 'error');
+    }
+  }
+
+  const comps = status?.components;
+  const allEnvReady = Boolean(status?.ready.preprocess && status?.ready.transcribe && status?.ready.vocal_separation);
+  const setupLabel = !comps?.venv.exists
+    ? '一键初始化本地 AI 环境'
+    : comps.venv.stale
+      ? '修复本地 AI 环境'
+      : '补齐缺失组件';
+  const speedText = activeTask ? formatSpeed(activeTask.speed_bps) : '';
+  const sceneEngines = comps?.scene_detect
+    ? [comps.scene_detect.transnetv2 ? 'TransNetV2' : '', comps.scene_detect.pyscenedetect ? 'PySceneDetect' : ''].filter(Boolean).join(' · ')
+    : '';
+
+  return <Card id="clean-local-ai-settings" className="clean-settings-group lg:grid">
+    <CardHeader className="grid gap-2.5">
+      <h2><Cpu aria-hidden="true" size={18} />本地分析环境</h2>
+      <p>镜头切分与语音转录使用独立隔离环境，避免与其他 Python 项目的依赖冲突。首次使用可在下方<strong className="font-bold text-primary">一键初始化</strong>并预下载模型，完成后<strong className="font-bold text-primary">无需重启</strong>即可生效。</p>
+      {status && <p className="text-xs text-muted-foreground">检测硬件：<strong className="font-bold text-primary">{status.hardware.label}</strong></p>}
+      {status?.hardware.is_cpu_only && <p className="text-xs text-muted-foreground">当前为<strong className="font-bold text-primary">纯 CPU 模式</strong>，语音转录继续使用 <strong className="font-bold text-primary">large-v3-turbo</strong> 模型，长视频耗时较长。</p>}
+    </CardHeader>
+    <CardContent className="grid min-w-0 gap-4">
+      {error && <p role="alert" className="m-0 text-sm text-destructive">{error}</p>}
+      {loading && !status && <p role="status" className="m-0 text-sm text-muted-foreground">正在检测本机分析环境…</p>}
+      {status && comps && <>
+        <div className="grid gap-2 text-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span>FFmpeg（视频处理）</span>
+            <Badge variant={comps.ffmpeg.ready ? 'secondary' : 'destructive'}>{comps.ffmpeg.ready ? '已就绪' : '未检测到'}</Badge>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span>FFprobe（媒体与音轨探测）</span>
+            <Badge variant={comps.ffprobe.ready ? 'secondary' : 'destructive'}>{comps.ffprobe.ready ? '已就绪' : (comps.ffmpeg.ready ? '缺失配套工具' : '未检测到')}</Badge>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span>Python 分析环境</span>
+            <Badge variant={comps.venv.ready ? 'secondary' : 'outline'}>{comps.venv.ready ? '已就绪' : (comps.venv.stale ? '路径已失效' : '未初始化')}</Badge>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span>镜头切分引擎</span>
+            <Badge variant={comps.scene_detect.ready ? 'secondary' : 'outline'}>{comps.scene_detect.ready ? (sceneEngines || '已就绪') : '未安装'}</Badge>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span>语音转录（Faster-Whisper）</span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Badge variant={comps.faster_whisper.ready ? 'secondary' : 'outline'}>{comps.faster_whisper.ready ? '组件已就绪' : '未安装'}</Badge>
+              <Badge variant={comps.faster_whisper.model_cached ? 'outline' : 'secondary'} className={comps.faster_whisper.model_cached ? 'clean-badge-ai' : undefined}>
+                {comps.faster_whisper.model_cached ? 'large-v3-turbo 已缓存' : '模型待下载（约 1.5 GiB）'}
+              </Badge>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span>MV 人声分离（Audio-Separator）</span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Badge variant={comps.vocal_separation.ready ? 'secondary' : 'outline'}>{comps.vocal_separation.ready ? '组件已就绪' : '未安装'}</Badge>
+              {comps.vocal_separation.ready && <Badge variant="outline">{comps.vocal_separation.model_cached ? 'BS-RoFormer 已缓存' : '首次分离时下载'}</Badge>}
+            </div>
+          </div>
+        </div>
+
+        {!comps.ffprobe.ready && <p className="m-0 text-xs text-destructive">{comps.ffprobe.message}</p>}
+        {comps.venv.stale && <p className="m-0 text-xs text-destructive">{comps.venv.message}</p>}
+
+        {status.task && (activeTask || status.task.status === 'failed' || status.task.status === 'completed') && <div className="grid gap-2 rounded-lg border border-border p-3" role="status">
+          <HaloProgress
+            label={`${status.task.message}${speedText ? ` · ${speedText}` : ''}`}
+            value={activeTask && status.task.percent === 0 ? null : status.task.percent}
+            showValue={Boolean(activeTask ? status.task.percent > 0 : true)}
+          />
+          {activeTask && <div className="flex justify-end">
+            <Button type="button" size="sm" variant="outline" className="clean-control rounded-lg" disabled={busy || status.task.status === 'cancelling'} onClick={() => void cancelTask()}>
+              {status.task.status === 'cancelling' ? '取消中…' : '取消'}
+            </Button>
+          </div>}
+          {status.task.log_tail.length > 0 && <details className="text-xs text-muted-foreground">
+            <summary className="cursor-pointer">查看安装日志（最近 {status.task.log_tail.length} 行）</summary>
+            <pre className="clean-selectable mt-2 max-h-44 overflow-auto whitespace-pre-wrap break-all rounded-md border border-border p-2">{status.task.log_tail.join('\n')}</pre>
+          </details>}
+        </div>}
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          {!allEnvReady ? <HaloButton type="button" disabled={busy || Boolean(activeTask)} onClick={() => void runSetup('install')}>
+            <span className="flex items-center gap-1.5"><Wrench aria-hidden="true" size={14} />{setupLabel}</span>
+          </HaloButton> : <BeamHover radius={8} disabled={busy || Boolean(activeTask)}>
+            <Button type="button" size="sm" variant="outline" className="clean-control rounded-lg" disabled={busy || Boolean(activeTask)} onClick={() => setConfirmRepair(true)}>
+              <Wrench aria-hidden="true" size={14} />重新初始化 / 修复
+            </Button>
+          </BeamHover>}
+          {!comps.faster_whisper.model_cached && <BeamHover radius={8} disabled={busy || Boolean(activeTask)}>
+            <Button type="button" size="sm" variant="outline" className="clean-control rounded-lg" disabled={busy || Boolean(activeTask)} onClick={() => void runDownloadModel()}>
+              <Download aria-hidden="true" size={14} />预先下载默认语音模型
+            </Button>
+          </BeamHover>}
+          <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => void load()}>
+            <RefreshCw aria-hidden="true" size={14} />重新检测
+          </Button>
+          <Button type="button" size="sm" variant="ghost" onClick={() => void openFolder()}>
+            <FolderOpen aria-hidden="true" size={14} />打开模型目录
+          </Button>
+        </div>
+
+        <div className="grid gap-2 border-t border-border pt-3.5 text-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span>语音模型下载源</span>
+            <SegmentedStrip
+              ariaLabel="语音模型下载源"
+              disabled={busy}
+              value={status.config.whisper_download_source}
+              onValueChange={next => void updateSource(next as WhisperDownloadSource)}
+              items={whisperSourceItems}
+            />
+          </div>
+          <p className="m-0 text-xs text-muted-foreground">默认 <strong className="font-bold text-primary">自动（推荐）</strong>：优先 Hugging Face，连接失败或长时间低速时自动切换至<strong className="font-bold text-primary">魔搭社区</strong>并校验文件完整性。MV 人声分离模型来自上游 GitHub Releases，首次使用自动下载。</p>
+          <div className="grid gap-1 text-xs text-muted-foreground">
+            <span>分析环境位置：<code className="clean-selectable break-all">{status.paths.venv_dir}</code></span>
+            <span>手动放置语音模型目录：<code className="clean-selectable break-all">{status.paths.whisper_manual_dir}</code></span>
+          </div>
+        </div>
+      </>}
+    </CardContent>
+    <AnimatePresence initial={false}>{confirmRepair && <CleanDialog title="重新初始化本地 AI 环境" compact busy={busy} onClose={() => setConfirmRepair(false)}>
+      <p className="m-0 text-sm text-muted-foreground">将重建 <code className="clean-selectable">tools/analysis/.venv</code> 并重新安装切镜与转录组件，期间需要联网下载数 GB 依赖。已下载的模型缓存、收藏与研究报告都会保留。</p>
+      <footer className="clean-dialog-actions flex flex-wrap items-center justify-end gap-3 border-t border-border pt-4">
+        <Button type="button" variant="outline" disabled={busy} onClick={() => setConfirmRepair(false)}>取消</Button>
+        <Button type="button" variant="destructive" className="clean-danger-btn rounded-lg px-4" disabled={busy} onClick={() => void runSetup('repair')}>确认修复</Button>
+      </footer>
+    </CleanDialog>}</AnimatePresence>
+  </Card>;
 }
 
 export function CleanSettings({ openGuide, updates, settings, onSaved, notify, reload }: { openGuide: () => void; updates: ReturnType<typeof useUpdates>; settings: SettingsResponse | null; onSaved: (value: SettingsResponse) => void; notify: Notify; reload: () => void }) {
@@ -375,6 +714,10 @@ export function CleanSettings({ openGuide, updates, settings, onSaved, notify, r
         />
       </div>
     </CardContent></Card>
+
+    <StorageSection notify={notify} reload={reload} />
+
+    <LocalAISection notify={notify} reload={reload} />
 
     <Card className="clean-settings-group lg:grid">
       <CardHeader><h2><RefreshCw aria-hidden="true" size={18} />软件更新</h2>

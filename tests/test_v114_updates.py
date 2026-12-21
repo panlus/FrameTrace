@@ -16,7 +16,7 @@ AUTO = {"action": "auto"}
 CHECK = {"action": "check"}
 
 
-def release(tag="v1.1.6", **extra):
+def release(tag="v1.1.8", **extra):
     return {"tag_name": tag, "draft": False, "prerelease": False, "body": "<img onerror=alert(1)>", **extra}
 
 
@@ -34,9 +34,9 @@ class UpdateTests(unittest.TestCase):
             self.assertEqual(request(server, "GET", path)["status"], "idle")
             result = request(server, "POST", path, AUTO)
             self.assertTrue(result["notify"])
-            self.assertEqual((result["current"], result["version"]), ("1.1.5", "1.1.6"))
+            self.assertEqual((result["current"], result["version"]), ("1.1.7", "1.1.8"))
             self.assertEqual(result["notes"], release()["body"])
-            for body in ({"action": "enable", "enabled": 1}, {"action": "skip", "version": "1.1.7"},
+            for body in ({"action": "enable", "enabled": 1}, {"action": "skip", "version": "1.1.9"},
                          {"action": "auto", "url": "https://example.org"}, {"action": "write"}):
                 request(server, "POST", path, body, expected=400)
             self.latest.assert_called_once()
@@ -46,23 +46,23 @@ class UpdateTests(unittest.TestCase):
         for tag in ("v1.1.10", "2.0.0", "1.10.0"):
             self.latest.return_value = release(tag)
             self.assertEqual(self.store.perform(CHECK)["status"], "available")
-        for tag in ("1.1.5", "v1.1.5", "v1.1.4", "v1.0.99"):
+        for tag in ("1.1.7", "v1.1.7", "v1.1.4", "v1.0.99"):
             self.latest.return_value = release(tag)
             self.assertEqual(self.store.perform(CHECK)["status"], "current")
         for invalid in [release(draft=True), release(prerelease=True), {}, *(
-                release(tag) for tag in ("v1.2", "1.1.6-rc1", "1.1.6+build", "01.1.6", "1.2.0/..", None))]:
+                release(tag) for tag in ("v1.2", "1.1.8-rc1", "1.1.8+build", "01.1.8", "1.2.0/..", None))]:
             self.latest.return_value = invalid
             self.assertEqual(self.store.perform(CHECK)["status"], "unavailable")
 
     def test_platform_assets_and_untrusted_urls(self):
-        for platform, filename in (("win32", "FrameTrace-Setup-1.1.6.exe"), ("darwin", "FrameTrace-macOS-1.1.6.zip")):
-            url = f"{BASE}/download/v1.1.6/{filename}"
+        for platform, filename in (("win32", "FrameTrace-Setup-1.1.8.exe"), ("darwin", "FrameTrace.dmg")):
+            url = f"{BASE}/download/v1.1.8/{filename}"
             with patch.object(updates.sys, "platform", platform):
                 for remote in (url, url + "?redirect", url.replace("github.com", "github.com.invalid"), "javascript:alert(1)"):
                     self.latest.return_value = release(assets=[{"name": filename, "browser_download_url": remote}],
                                                        html_url="https://example.org")
                     result = self.store.perform(CHECK)
-                    self.assertEqual(result["url"], url if remote == url else BASE + "/tag/v1.1.6")
+                    self.assertEqual(result["url"], url if remote == url else BASE + "/tag/v1.1.8")
                     self.assertEqual(bool(result["platform"]), remote == url)
 
     def test_weekly_across_restarts_and_concurrent_tabs(self):
@@ -92,16 +92,16 @@ class UpdateTests(unittest.TestCase):
     def test_snooze_skip_manual_and_newer(self):
         with patch.object(updates.time, "time", return_value=1800000000) as clock:
             self.store.perform(AUTO)
-            self.assertFalse(self.store.perform({"action": "later", "version": "1.1.6"})["notify"])
+            self.assertFalse(self.store.perform({"action": "later", "version": "1.1.8"})["notify"])
             clock.return_value += updates.DAY
             self.assertTrue(self.store.perform(AUTO)["notify"])
-            self.store.perform({"action": "skip", "version": "1.1.6"})
+            self.store.perform({"action": "skip", "version": "1.1.8"})
             restarted = updates.UpdateStore(self.data, ROOT)
             self.assertFalse(restarted.perform(AUTO)["notify"])
             manual = restarted.perform(CHECK)
             self.assertFalse(manual["notify"])
-            self.assertEqual(manual["version"], "1.1.6")
-            self.latest.return_value = release("1.1.7")
+            self.assertEqual(manual["version"], "1.1.8")
+            self.latest.return_value = release("1.1.9")
             self.assertTrue(restarted.perform(CHECK)["notify"])
 
     def test_disable_automatic(self):

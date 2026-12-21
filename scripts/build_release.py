@@ -56,6 +56,7 @@ FORBIDDEN_FILE_NAMES = frozenset({
     "pyvenv.cfg",
     "douyin_login.py",
     "ai_providers.json",
+    "local_ai.json",
     "douyin_cookie.txt",
     "settings.json",
     ".launcher-instance.json",

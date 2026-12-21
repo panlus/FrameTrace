@@ -73,9 +73,9 @@ test('root Theme and API/build safety sources remain intact through the authoriz
  assert.match(main,/<Theme className="ft-theme"/);
  assert.match(main,/import '\.\/halo-theme.css'/);
  const manifest=JSON.parse(read('snapshots/halo-ui-20261028-172242/manifest.json'));
- // Reviewed cancellation, multi-platform CDN allowlist, M5/M5.2/M6 analysis/AI-provider/reports/search/export, and v1.1 native picker/relink API changes. All other protected pins stay historical.
+ // Reviewed cancellation, multi-platform CDN allowlist, M5/M5.2/M6 analysis/AI-provider/reports/search/export, v1.1 native picker/relink and 1.1.7 removal, storage usage and cache API changes. All other protected pins stay historical.
  const cancellationPins = {
-  'react-ui/src/api.ts': '7ee88caf6ccafd99192d432dc1f9ead1096631d7ecf79f7fa9634191f9eaf419',
+  'react-ui/src/api.ts': '8cc24600b997587b606920f584db29951bdf9cf5af09f1a24faaf3623d8c98f4',
   'react-ui/src/hooks.ts': 'f32329c1c3f215307be4396ab20247c1876cc645613ff1692d44312fa1b0d424',
   'react-ui/src/taskPresentation.ts': '7568a9e9ef780ed224d1e78bcec0867fe13d67040fd673635195a8fab99c13bd',
   'react-ui/src/thumbnails.ts': 'a837481114d24e5f7bf0e6c04e3fb5a20a2d98df67d06adc8b9bd3b010686ede',

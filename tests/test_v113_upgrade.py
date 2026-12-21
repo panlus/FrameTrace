@@ -139,8 +139,10 @@ class UpgradeTests(unittest.TestCase):
         self.assertIsNone(self.store.get_transcript(1))
         for text in ("焦散折射", "焦散"):
             result = self.store.search(text, scope="transcripts")
-            self.assertEqual(result["results"], [])
-            self.assertEqual(result["counts"]["transcripts"], 0)
+            # Historical report text stays searchable, stale live segments stay hidden.
+            self.assertEqual([hit["report_id"] for hit in result["results"]], [1])
+            self.assertEqual(result["counts"]["transcripts"], 1)
+            self.assertEqual(result["results"][0]["segment_id"], 2)
         self.assertIn("焦散折射", self.store.get_report(1)["facts"]["transcript_snapshot"]["segments"][1]["text"])
 
     def test_poll_counts_and_negative_verdict(self):

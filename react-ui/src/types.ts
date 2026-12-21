@@ -38,6 +38,7 @@ export interface VideoItem {
   report_count?: number; latest_report_id?: number | null;
 }
 export interface Bookmark extends VideoItem {
+  removal_counts?: { shots: number; frames: number; segments: number };
   id: number; notes: string; tags: string[]; folder_id: number | null;
   created_at: string; updated_at: string;
 }
@@ -51,7 +52,8 @@ export interface Capabilities {
   cancel_download?: boolean; yt_dlp: boolean; metadata_resolution?: boolean; vimeo_public_metadata?: boolean;
   download: boolean; fts5: boolean; analysis: boolean; folders: boolean; tags: boolean;
   persistent_downloads: boolean; settings: boolean; report_demo: boolean; reports: boolean;
-  ffmpeg?: boolean; scene_detect?: boolean; preprocess?: boolean; transcribe?: boolean;
+  ffmpeg?: boolean; ffmpeg_bin?: boolean; ffprobe?: boolean; venv_stale?: boolean;
+  scene_detect?: boolean; preprocess?: boolean; transcribe?: boolean;
   vocal_separation?: boolean; ai_providers?: boolean; ai_providers_configured?: number; multi_model_reports?: boolean;
   fts5_trigram?: boolean; global_search?: boolean; export_markdown?: boolean; export_pdf?: boolean;
 }
@@ -130,6 +132,7 @@ export interface ReportFacts {
   transcript_model?: string; transcript_segment_count?: number;
   native_video_used?: boolean; web_search_engine?: string; web_sources?: ReportWebSource[];
   warnings?: string[];
+  timings?: PipelineTimings;
   transcript_snapshot?: (TranscriptDetail & { media_sha256?: string; truncated?: boolean }) | null;
   model_options?: {
     thinking_enabled?: boolean; reasoning_effort?: string;
@@ -141,7 +144,7 @@ export interface ReportHighlightItem { label: string; content: string }
 export interface ReportHighlights { heading: string; core_thesis: string; items: ReportHighlightItem[] }
 export interface ReportSectionLabels { observation: string; method: string; takeaway: string }
 export interface ReportSummary {
-  id: number; bookmark_id: number; bookmark_title: string; bookmark_url: string;
+  id: number; bookmark_id: number; bookmark_removed?: boolean; bookmark_title: string; bookmark_url: string;
   bookmark_source: string; bookmark_author: string; cover_keyframe_url: string | null;
   preprocess_run_id: string | null; media_sha256: string;
   provider_id: string; provider_name: string; model: string;
@@ -177,6 +180,20 @@ export interface AnalyzeOptions {
   force_preprocess?: boolean; force_transcribe?: boolean; reuse_vision_cache?: boolean;
   web_search?: boolean;
 }
+export interface PipelineTimings {
+  preprocess_seconds?: number;
+  transcribe_stage_seconds?: number;
+  model_download_seconds?: number;
+  model_load_seconds?: number;
+  separate_seconds?: number;
+  transcribe_seconds?: number;
+  analyze_seconds?: number;
+  total_before_analyze_seconds?: number;
+  total_seconds?: number;
+  transcribe_device?: string;
+  fallback_reason?: string;
+  download_source_used?: string;
+}
 export interface PipelineTask {
   id: string; bookmark_id: number; bookmark_title: string;
   status: 'queued' | 'running' | 'cancelling' | 'cancelled' | 'completed' | 'failed';
@@ -184,8 +201,54 @@ export interface PipelineTask {
   provider_id: string; provider_name: string; model: string;
   detector: string; transcribe_mode: string; report_id: number | null;
   steps: { preprocess: string; transcribe: string; analyze: string };
+  timings?: PipelineTimings;
   warnings: string[]; message: string; error_code?: string;
   created_at: string; completed_at?: string;
+}
+
+export type WhisperDownloadSource = 'auto' | 'modelscope' | 'hf_mirror' | 'huggingface';
+export interface LocalAITask {
+  id: string;
+  kind: 'install' | 'repair' | 'download_model';
+  status: 'queued' | 'running' | 'cancelling' | 'cancelled' | 'completed' | 'failed';
+  percent: number;
+  step_index: number;
+  step_total: number;
+  source: string | null;
+  speed_bps: number | null;
+  message: string;
+  log_tail: string[];
+  created_at: string;
+  completed_at: string | null;
+}
+export interface LocalAIStatus {
+  config: { whisper_download_source: WhisperDownloadSource };
+  hardware: { backend: 'cuda' | 'macos' | 'cpu'; label: string; gpu_name: string; is_cpu_only: boolean };
+  paths: {
+    workspace: string;
+    venv_dir: string;
+    cache_dir: string;
+    whisper_cache_dir: string;
+    whisper_manual_dir: string;
+    separator_cache_dir: string;
+    setup_log: string;
+  };
+  components: {
+    ffmpeg: { ready: boolean; path: string | null; message: string };
+    ffprobe: { ready: boolean; path: string | null; message: string };
+    venv: { ready: boolean; exists: boolean; stale: boolean; path: string; message: string };
+    scene_detect: { ready: boolean; pyscenedetect: boolean; transnetv2: boolean; pyav: boolean };
+    faster_whisper: { ready: boolean; model_name: string; model_cached: boolean; model_path: string | null; model_bytes: number };
+    vocal_separation: { ready: boolean; model_name: string; model_cached: boolean; model_path: string | null };
+  };
+  ready: {
+    media_tools: boolean;
+    preprocess: boolean;
+    transcribe: boolean;
+    vocal_separation: boolean;
+    whisper_model: boolean;
+  };
+  task: LocalAITask | null;
 }
 
 export type SearchScope = 'all' | 'bookmarks' | 'reports' | 'transcripts';
@@ -215,4 +278,13 @@ export interface ReportFocusTarget {
   segmentId?: number | null;
   startSeconds?: number | null;
   nonce: number;
+}
+
+export interface StorageUsage {
+  video_bytes: number;
+  report_bytes: number;
+  cache_bytes: number;
+  reports: number;
+  images: number;
+  video?: { path: string; bytes: number; token: string } | null;
 }

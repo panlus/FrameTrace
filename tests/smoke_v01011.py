@@ -13,7 +13,7 @@ if __name__ == '__main__':
     sys.addaudithook(guard)
     with workspace_temp('smoke111-') as tmp:
         with serving(Path(tmp)) as owned:
-            assert request(owned,'GET','/api/health')['version']=='1.1.5'
+            assert request(owned,'GET','/api/health')['version']=='1.1.7'
             assert owned.ui=='react'
             _,html=request(owned,'GET','/')
             assert html==(ROOT/'frontend/dist/index.html').read_bytes()
@@ -23,4 +23,4 @@ if __name__ == '__main__':
                 assert mime in actual and body==(ROOT/'frontend/dist'/path.lstrip('/')).read_bytes()
     result=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([AuthorizationTests('test_http_contract_safe_failure_preserves_success'), unittest.defaultTestLoader.loadTestsFromTestCase(OpenDownloadTests)]))
     if not result.wasSuccessful():sys.exit(1)
-    print('PASS v1.1.5 isolated localhost assets, auth API, redaction, retained success; no real cookies or download')
+    print('PASS v1.1.7 isolated localhost assets, auth API, redaction, retained success; no real cookies or download')

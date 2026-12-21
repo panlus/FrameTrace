@@ -60,17 +60,67 @@ function words(node) {
   if (Array.isArray(node)) return node.map(words).join('');
   return typeof node === 'object' ? words(node.props?.children) : String(node);
 }
-test('platform help follows all eleven sources and distinguishes note links from short links', () => {
+function guideHarness() {
   const api = { URL, module: { exports: {} } };
   vm.runInNewContext(transformSync(read('api.ts'), { loader: 'ts', format: 'cjs' }).code, api);
   const context = { URL, module: { exports: {} }, require: name => {
     if (name === '../api') return api.module.exports;
     if (name === 'react/jsx-runtime') return require(name);
-    if (name === 'react') return { useState: value => [value, () => {}] };
+    if (name === 'react') return { useState: value => [value, () => {}], useRef: current => ({ current }) };
     return new Proxy({}, { get: (_, key) => String(key) });
   } };
   vm.runInNewContext(transformSync(read('clean/PlatformGuide.tsx'), { loader: 'tsx', format: 'cjs', jsx: 'automatic' }).code, context);
-  const { guideSource, isNoteShort, PlatformGuide } = context.module.exports;
+  return context.module.exports;
+}
+test('Discover submits only links or share copy and never offers external search', async () => {
+  const calls = [], states = [];
+  let cursor = 0;
+  const context = { module: { exports: {} }, AbortController, require: name => {
+    if (name === 'react/jsx-runtime') return require(name);
+    if (name === 'react') return {
+      useEffect() {}, useMemo: fn => fn(), useRef: current => ({ current }),
+      useState: value => {
+        const i = cursor++;
+        if (!(i in states)) states[i] = value;
+        return [states[i], next => { states[i] = next; }];
+      },
+    };
+    if (name === '../api') return { safeExternalUrl: url => url, api: { discover: async term => {
+      calls.push(term);
+      return { status: 'external', external_url: 'https://example.org/search', items: [], message: '' };
+    } } };
+    if (name === '../librarySort') return { sortBookmarks: () => [] };
+    if (name === './PlatformGuide') return guideHarness();
+    return new Proxy({}, { get: (_, key) => String(key) });
+  } };
+  vm.runInNewContext(transformSync(read('clean/CleanDiscover.tsx'), { loader: 'tsx', format: 'cjs', jsx: 'automatic' }).code, context);
+  function render() {
+    cursor = 0;
+    const nodes = descendants(context.module.exports.CleanDiscover({ active: true, bookmarks: [], folders: [], tasks: [] }));
+    const submit = nodes.find(node => node.props.type === 'submit');
+    assert.equal(words(submit), '解析链接');
+    assert.ok(!submit.props.loadingText);
+    return nodes;
+  }
+  for (const term of ['光影', 'camera lighting', 'ytsearch8:TD', 'https://youtu.be/dQw4w9WgXcQ',
+    '4.17 原创短片 https://v.douyin.com/36ZhxPptzIA/ 复制此链接，打开抖音搜索！']) {
+    const field = render().find(node => node.type === 'SearchField');
+    assert.match(field.props.placeholder, /视频链接.*分享文案/);
+    field.props.onChange({ target: { value: term } });
+    render().find(node => node.type === 'form').props.onSubmit({ preventDefault() {} });
+    await new Promise(resolve => setImmediate(resolve));
+    const nodes = render();
+    if (term.includes('https://')) assert.deepEqual(calls.splice(0), [term]);
+    else {
+      assert.equal(calls.length, 0);
+      assert.match(words(nodes.find(node => node.props.role === 'alert')), /请粘贴视频链接.*Ctrl \+ K/);
+    }
+    assert.ok(!nodes.some(node => node.props.href === 'https://example.org/search'));
+  }
+});
+
+test('platform help follows all eleven sources and distinguishes note links from short links', () => {
+  const { guideSource, isNoteShort, PlatformGuide } = guideHarness();
   for (const [source, domain] of Object.entries({
     youtube: 'youtu.be', bilibili: 'b23.tv', vimeo: 'vimeo.com', douyin: 'v.douyin.com',
     xiaohongshu: 'www.xiaohongshu.com', mana: 'manamana.net', instagram: 'instagram.com',
@@ -82,9 +132,86 @@ test('platform help follows all eleven sources and distinguishes note links from
     if (source === 'xiaohongshu') assert.match(words(tree), /直接粘贴分享链接或浏览器地址栏/);
     if (['bilibili', 'vimeo'].includes(source)) assert.match(words(tree), /Chrome、Edge 或 Firefox/);
   }
+  let retries = 0;
+  const request = { source: 'douyin', url: 'https://www.douyin.com/video/7351234567891234567',
+    operation: '下载', retry: () => { retries++; } };
+  const tree = PlatformGuide({ request, health: null, close() {} });
+  const link = descendants(tree).find(node => node.type === 'a');
+  assert.equal(link.props.href, request.url);
+  const retry = descendants(tree).find(node => node.type === 'Button' && words(node).includes('重试'));
+  retry.props.onClick(); retry.props.onClick();
+  assert.equal(retries, 1);
+  const bad = PlatformGuide({ request: { ...request, url: 'https://www.douyin.com.invalid/video/7351234567891234567' }, health: null });
+  assert.equal(descendants(bad).some(node => node.type === 'a'), false);
   assert.equal(isNoteShort('https://xhslink.com/a/demo'), true);
   for (const url of ['https://www.xiaohongshu.com/explore/abc?from=xhslink.com', 'https://xhslink.com.example/a', 'https://name@xhslink.com/', 'javascript:invalid']) {
     assert.equal(isNoteShort(url), false);
+  }
+});
+
+test('platform guide highlights short phrases and independently reports tool availability for all sources', () => {
+  const { PlatformGuide } = guideHarness();
+  const sources = ['youtube', 'bilibili', 'vimeo', 'douyin', 'xiaohongshu', 'mana', 'instagram', 'tiktok', 'x', 'pinterest', 'reddit'];
+  for (const source of sources) {
+    const overseas = ['vimeo', 'instagram', 'tiktok', 'x', 'pinterest', 'reddit'].includes(source);
+    for (const ready of [true, false]) {
+      const capabilities = { yt_dlp: ready, ffmpeg: !ready, cobalt: ready };
+      const tree = PlatformGuide({ request: { source }, health: { capabilities } });
+      const nodes = descendants(tree);
+      const tone = (text, token) => assert.ok(nodes.some(node => node.type === 'span' && words(node) === text
+        && node.props.className.includes(token)), source + ' ' + text);
+      tone('收藏', 'dark:text-primary');
+      tone('视频链接', 'dark:text-primary');
+      assert.doesNotMatch(words(tree), /搜关键词|只搜 YouTube|原站搜索|搜索和下载/);
+      tone('不代表能下载', 'dark:text-amber-400');
+      assert.ok(words(tree).includes('图标仅表示可识别链接。请粘贴视频链接或含链接的分享文案。能收藏或获取信息不代表能下载。'));
+      assert.equal(nodes.some(n => n.type === 'summary' && words(n) === '本机组件与失败处理'), true);
+      const tools = nodes.filter(n => n.type === 'span' && n.props.className === 'inline-block');
+      const expected = [];
+      if (!['mana', 'douyin'].includes(source)) expected.push(['yt-dlp', ready]);
+      if (overseas) expected.push(['Cobalt', ready]);
+      expected.push(['FFmpeg', !ready]);
+      assert.equal(tools.length, expected.length);
+      for (const [i, [name, ok]] of expected.entries()) {
+        const status = name === 'Cobalt' ? (ok ? '已启动' : '未启动') : (ok ? '已检测到' : '未检测到');
+        assert.equal(words(tools[i]), name + ' ' + status);
+        const value = descendants(tools[i]).find(n => words(n) === status);
+        assert.match(value.props.className, ok ? /dark:text-emerald-400/ : /dark:text-amber-400/);
+      }
+      assert.ok(nodes.every(n => !n.props?.className?.includes('text-destructive')));
+    }
+  }
+});
+
+test('Only the bundled Mac guide directs users to the app instead of the source setup script', () => {
+  const { PlatformGuide } = guideHarness();
+  for (const source of ['douyin', 'vimeo', 'youtube']) {
+    for (const mac_app of [true, false]) {
+      const health = { capabilities: { mac_app, system: 'darwin', douyin_state: 'missing', cobalt: false, yt_dlp: false } };
+      const tree = PlatformGuide({ request: { source }, health });
+      const local = descendants(tree).find(n => typeof n.type === 'function');
+      const text = words(source === 'douyin' ? local.type(local.props) : tree);
+      assert.equal(text.includes('FrameTrace.app'), mac_app);
+      assert.equal(text.includes('setup-macos.command'), !mac_app);
+    }
+  }
+});
+
+test('Douyin guide distinguishes missing settings, successful detection and actual errors', () => {
+  const { PlatformGuide } = guideHarness();
+  for (const [code, state, text, token] of [
+    ['cookie_missing', 'started', '未配置本机授权', 'amber-400'],
+    ['cookie_invalid', 'started', '已有配置可能失效', 'amber-400'],
+    ['network_error', 'started', '网络请求失败', 'destructive'],
+    [undefined, 'started', '抖音组件已启动', 'emerald-400'],
+    [undefined, 'missing', '未安装抖音组件', 'amber-400'],
+    [undefined, 'failed', '组件未能运行', 'destructive'],
+  ]) {
+    const health = { capabilities: { douyin_api: state === 'started', douyin_state: state } };
+    const tree = PlatformGuide({ request: { source: 'douyin', code }, health });
+    const local = descendants(tree).find(n => typeof n.type === 'function');
+    const message = local.type(local.props);
+    assert.ok(descendants(message).some(n => n.type === 'span' && words(n) === text && n.props.className.includes(token)), text);
   }
 });
 
@@ -321,6 +448,29 @@ test('all business mutations route through existing API with original ids', () =
   assert.match(read('clean/CleanSettings.tsx'), /api.updateSettings\(patch\)/);
 });
 
+test('removal only lists present assets and makes video deletion opt-in', () => {
+  const text = read('clean/CleanLibrary.tsx');
+  const source = text.slice(text.indexOf('function removalMessage'), text.indexOf('export function CleanLibrary'));
+  const context = { React: require('react'), storageSize: n => n + ' B' };
+  vm.runInNewContext(transformSync(source, { loader: 'tsx' }).code, context);
+  assert.equal(words(context.removalMessage({reports: 3, images: 2, cache_bytes: 56})), '保留 3 份研究报告和 2 张配图（含封面）。清理约 56 B 冗余分析缓存。');
+  assert.equal(words(context.removalMessage({cache_bytes: 56})), '清理约 56 B 冗余分析缓存。');
+  assert.equal(words(context.removalMessage({})), '');
+  assert.match(text, /removeFile: false/);
+  assert.match(text, /dialog.removeFile \? dialog.usage.video\?\.token : undefined/);
+});
+
+test('report deletion warns only for the final report of a removed bookmark', () => {
+  const text = read('clean/CleanReports.tsx');
+  const source = text.slice(text.indexOf('function reportDeletionMessage'), text.indexOf('export function matchTranscriptSegment'));
+  const context = { React: require('react') };
+  vm.runInNewContext(transformSync(source, { loader: 'tsx' }).code, context);
+  const message = (...args) => words(context.reportDeletionMessage(...args));
+  assert.match(message(false, 1), /视频收藏和可复用的分析缓存/);
+  assert.match(message(true, 3), /保留其余 2 份报告及其配图/);
+  assert.match(message(true, 1), /已移出收藏.*最后一份报告.*清理剩余分析数据/);
+});
+
 test('repeated resolve while pending replaces one bookmark without invalidating the library', async () => {
   const calls = [], replacements = [], refreshes = [];
   let finish;
@@ -400,6 +550,24 @@ test('discover and library render the same track progress and processing state',
     const progress = library => descendants(CleanCard({ library, item: fixture, folders: [], actions: {}, task }))
       .find(node => node.type === 'HaloProgress').props;
     assert.deepEqual(progress(false), progress(true));
+  }
+});
+
+test('report usage preserves totals and only identifies reasoning from explicit fields', () => {
+  const text = read('clean/CleanReports.tsx');
+  const source = text.slice(text.indexOf('function formatTokenCount'), text.indexOf('function ReaderPrefsBar'));
+  const context = {};
+  vm.runInNewContext(transformSync(source, { loader: 'ts' }).code, context);
+  const summary = context.formatUsageSummary;
+  const usage = { total_tokens: 51117, prompt_tokens: 37090, completion_tokens: 4393 };
+  assert.equal(summary(usage), '总计 51,117 · 输入 37,090 · 输出 4,393');
+  assert.equal(summary({ total_tokens: 10 }), '总计 10');
+  assert.equal(summary({ reasoning_tokens: 3 }), '思考 3（计入口径未注明）');
+  assert.equal(summary({}), null);
+  for (const included of [false, true]) {
+    const result = summary({ ...usage, reasoning_tokens: 500, reasoning_in_output: included });
+    assert.ok(result.startsWith('总计 51,117 · '));
+    assert.ok(result.endsWith(included ? '思考 500（已计入输出）' : '思考 500（未计入输出）'));
   }
 });
 
@@ -641,4 +809,49 @@ test('library card missing_download exposes relink and retry download actions wi
   assert.equal(relinks[0].id, fixture.id);
   assert.equal(retries.length, 1);
   assert.equal(retries[0].id, fixture.id);
+});
+
+test('snapshot transcript hits select the exact or nearest line, including adjacent seconds', () => {
+  const text = read('clean/CleanReports.tsx');
+  const source = text.slice(text.indexOf('function matchTranscriptSegment'), text.indexOf('export function CleanReports'));
+  const context = {};
+  vm.runInNewContext(transformSync(source, { loader: 'ts' }).code, context);
+  const rows = [{ id: 1, start_seconds: 0 }, { id: 2, start_seconds: 1 }];
+  const match = context.matchTranscriptSegment;
+  assert.equal(match(rows, null, 1), rows[1]);
+  assert.equal(match(rows, null, 0.8), rows[1]);
+  assert.equal(match(rows, 2, 0), rows[1]);
+  assert.equal(match(rows, 9, 0), rows[0]);
+  assert.equal(match(rows, null, 20), undefined);
+});
+
+test('analysis dock maps backend streaming phase names and Clean CSS scopes user-select safely', () => {
+  const dock = read('clean/CleanAnalysisDock.tsx');
+  const source = dock.slice(dock.indexOf('function phaseLabel'), dock.indexOf('type AnalysisDockProps'));
+  const context = {};
+  vm.runInNewContext(transformSync(source, { loader: 'ts' }).code, context);
+  const label = context.phaseLabel;
+  assert.equal(label({ status: 'running', phase: 'preprocessing' }), '镜头切分与关键帧抽样');
+  assert.equal(label({ status: 'running', phase: 'transcribing' }), '本地语音 / 歌词转录');
+  assert.equal(label({ status: 'running', phase: 'synthesizing' }), '主模型撰写研究报告');
+  assert.equal(label({ status: 'running', phase: 'vision' }), '视觉模型读取画面');
+  const css = read('cult-tailwind.css');
+  assert.match(css, /\.clean-shell,\s*\.clean-dialog\s*\{\s*-webkit-user-select:\s*none;\s*user-select:\s*none;/);
+  assert.match(css, /\.clean-paper[\s\S]*user-select:\s*text;/);
+});
+
+test('local AI and pipeline poll loops self-reschedule independent of percent or message changes', () => {
+  const settings = read('clean/CleanSettings.tsx');
+  assert.match(settings, /const activeTaskId = activeTask\?\.id \?\? null;/);
+  assert.match(settings, /if \(!cancelled\) timer = window\.setTimeout\(\(\) => \{ void poll\(\); \}, 900\);/);
+  assert.match(settings, /\}, \[activeTaskId\]\);/);
+  assert.doesNotMatch(settings, /activeTask\?\.percent/);
+
+  const app = read('clean/CleanApp.tsx');
+  assert.match(app, /const hasRunningPipelines = runningPipelines\.length > 0;/);
+  assert.match(app, /const seq = \+\+pipelinePollSeq\.current;/);
+  assert.match(app, /if \(seq === pipelinePollSeq\.current\)/);
+  assert.match(app, /if \(!cancelled && keepPolling\) timer = window\.setTimeout\(\(\) => \{ void poll\(\); \}, 900\);/);
+  assert.match(app, /\}, \[hasRunningPipelines\]\);/);
+  assert.doesNotMatch(app, /const runningSignature =/);
 });

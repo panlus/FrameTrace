@@ -7,7 +7,7 @@ import { HaloProgress } from '../components/ui/halo-progress';
 import { HaloSwitch } from '../components/ui/halo-switch';
 import type {
   AIProvider, AIProviderModelInfo, AnalysisTemplate, AnalyzeOptions,
-  Bookmark, Notify, PipelineTask, ReasoningEffort, ReportFacts, ReportSummary, VisionMode,
+  Bookmark, LocalAIStatus, Notify, PipelineTask, ReasoningEffort, ReportFacts, ReportSummary, VisionMode,
 } from '../types';
 import { Choice, CleanDialog, DialogFormActions, HaloButton, SegmentedStrip } from './CleanControls';
 
@@ -134,6 +134,7 @@ export function CleanAnalyzeDialog({
   onStart,
   onCancelTask,
   onOpenSettings,
+  onOpenLocalAISettings,
   onDownload,
   onClose,
   notify,
@@ -144,12 +145,14 @@ export function CleanAnalyzeDialog({
   onStart: (bookmarkId: number, options: AnalyzeOptions) => Promise<void>;
   onCancelTask: (taskId: string) => Promise<void>;
   onOpenSettings: () => void;
+  onOpenLocalAISettings?: () => void;
   onDownload: (bookmark: Bookmark) => void;
   onClose: () => void;
   notify: Notify;
 }) {
   const [providers, setProviders] = useState<AIProvider[]>([]);
   const [reports, setReports] = useState<ReportSummary[]>([]);
+  const [localAI, setLocalAI] = useState<LocalAIStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
 
@@ -222,6 +225,11 @@ export function CleanAnalyzeDialog({
         if (!controller.signal.aborted) setReports(res.reports);
       })
       .catch(() => {});
+    void api.localAIStatus(controller.signal)
+      .then(res => {
+        if (!controller.signal.aborted) setLocalAI(res);
+      })
+      .catch(() => {});
     return () => controller.abort();
   }, [bookmark.id]);
 
@@ -231,6 +239,11 @@ export function CleanAnalyzeDialog({
     void api.bookmarkReports(bookmark.id, controller.signal)
       .then(res => {
         if (!controller.signal.aborted) setReports(res.reports);
+      })
+      .catch(() => {});
+    void api.localAIStatus(controller.signal)
+      .then(res => {
+        if (!controller.signal.aborted) setLocalAI(res);
       })
       .catch(() => {});
     return () => controller.abort();
@@ -370,7 +383,23 @@ export function CleanAnalyzeDialog({
   );
   const thinkingActive = reasoningEffort !== 'off';
   const parallelSlotsFull = totalRunningCount >= 4;
-  const formLocked = parallelSlotsFull || (
+  const prepBlocked = Boolean(needsPreprocessUpgrade && localAI && !localAI.ready.preprocess);
+  const prepMissingReason = useMemo(() => {
+    if (!localAI || !prepBlocked) return '';
+    if (!localAI.components.ffmpeg.ready) return '未检测到 FFmpeg，无法提取视频关键帧。';
+    if (!localAI.components.ffprobe.ready) return localAI.components.ffprobe.message;
+    if (localAI.components.venv.stale) return localAI.components.venv.message;
+    if (!localAI.components.venv.exists) return 'FFmpeg 已就绪，但尚未初始化本地 AI 分析环境（tools/analysis/.venv）。';
+    return '本地 AI 环境缺少镜头切分组件（PySceneDetect / TransNetV2）。';
+  }, [localAI, prepBlocked]);
+  const transcribeWillRun = transcribeMode !== 'none' && (!bookmark.transcribed || forceTranscribe || (editingLocalAssets && bookmark.transcript?.mode !== transcribeMode));
+  const transcribeMissingReason = useMemo(() => {
+    if (!localAI || !transcribeWillRun) return '';
+    if (!localAI.components.faster_whisper.ready) return '尚未安装 faster-whisper 语音转录组件。';
+    if (transcribeMode === 'vocal_sep' && !localAI.components.vocal_separation.ready) return '尚未安装完整的人声分离组件（Audio-Separator）。';
+    return '';
+  }, [localAI, transcribeWillRun, transcribeMode]);
+  const formLocked = parallelSlotsFull || prepBlocked || (
     thisRunningTasks.length > 0 && (
       !bookmark.preprocessed || localStageBusyOnThis || needsPreprocessUpgrade || needsTranscribeChange
     )
@@ -543,9 +572,9 @@ export function CleanAnalyzeDialog({
           </div>
           <HaloProgress label={task.message} value={task.status === 'queued' ? null : task.percent} showValue={task.status !== 'queued'} />
           <div className="flex flex-wrap gap-2 text-xs text-muted-foreground">
-            <Badge variant="outline">1. 镜头切分：{stepLabel(task.steps.preprocess)}</Badge>
-            <Badge variant="outline">2. 语音歌词：{stepLabel(task.steps.transcribe)}</Badge>
-            <Badge variant="outline">3. AI 报告：{stepLabel(task.steps.analyze)}</Badge>
+            <Badge variant="outline">1. 镜头切分：{stepLabel(task.steps.preprocess)}{task.timings?.preprocess_seconds != null ? ` (${task.timings.preprocess_seconds}s)` : ''}</Badge>
+            <Badge variant="outline">2. 语音歌词：{stepLabel(task.steps.transcribe)}{task.timings?.transcribe_stage_seconds != null ? ` (${task.timings.transcribe_stage_seconds}s)` : ''}</Badge>
+            <Badge variant="outline">3. AI 报告：{stepLabel(task.steps.analyze)}{task.timings?.analyze_seconds != null ? ` (${task.timings.analyze_seconds}s)` : ''}</Badge>
           </div>
           {task.warnings.length > 0 && <div className="grid gap-1 text-xs text-muted-foreground">
             {task.warnings.map((warning, index) => <p key={index} className="m-0">提示：{warning}</p>)}
@@ -564,6 +593,34 @@ export function CleanAnalyzeDialog({
       })}
 
       {parallelSlotsFull && <p className="m-0 text-xs text-muted-foreground" role="status">当前并行分析任务已达上限（4 个），请等待任一任务完成后再启动新任务。</p>}
+
+      {downloaded && prepBlocked && <div className="grid gap-2.5 rounded-lg border border-border p-3 text-sm" role="alert">
+        <p className="m-0 font-medium">本地镜头切分环境未就绪</p>
+        <p className="m-0 text-xs text-muted-foreground">{prepMissingReason}</p>
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" size="sm" variant="outline" className="clean-control rounded-lg" onClick={() => { onClose(); (onOpenLocalAISettings ?? onOpenSettings)(); }}>
+            <Settings2 aria-hidden="true" size={14} />前往设置初始化本地 AI
+          </Button>
+        </div>
+      </div>}
+
+      {downloaded && !prepBlocked && transcribeMissingReason && <div className="grid gap-2 rounded-lg border border-border p-3 text-sm" role="status">
+        <p className="m-0 text-xs text-muted-foreground">{transcribeMissingReason} 若直接开始分析，将自动跳过语音转录并仅基于关键帧生成报告。</p>
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" size="sm" variant="outline" className="clean-control rounded-lg" onClick={() => { onClose(); (onOpenLocalAISettings ?? onOpenSettings)(); }}>
+            <Settings2 aria-hidden="true" size={14} />前往设置安装组件
+          </Button>
+          <Button type="button" size="sm" variant="ghost" onClick={() => { setEditingLocalAssets(true); setTranscribeMode('none'); }}>
+            本次跳过转录
+          </Button>
+        </div>
+      </div>}
+
+      {downloaded && !prepBlocked && transcribeWillRun && localAI && !transcribeMissingReason && (localAI.hardware.is_cpu_only || !localAI.ready.whisper_model) && <p className="m-0 text-xs text-muted-foreground" role="status">
+        {localAI.hardware.is_cpu_only && <>当前为<strong className="font-bold text-primary">纯 CPU 模式</strong>（保持 <strong className="font-bold text-primary">large-v3-turbo</strong>），长视频转录耗时较长。</>}
+        {localAI.hardware.is_cpu_only && !localAI.ready.whisper_model && ' '}
+        {!localAI.ready.whisper_model && <>首次转录将自动下载语音模型（约 <strong className="font-bold text-primary">1.5 GiB</strong>），连接较慢时自动切换至<strong className="font-bold text-primary">魔搭社区</strong>。</>}
+      </p>}
 
       {loadError && <p role="alert" className="m-0 text-sm text-destructive">{loadError}</p>}
 

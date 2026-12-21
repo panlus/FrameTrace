@@ -20,6 +20,16 @@ import tempfile
 import time
 
 DEFAULT_VOCAL_MODEL = "model_bs_roformer_ep_317_sdr_12.9755.ckpt"
+PROGRESS_PREFIX = "FRAMETRACE_TR_PROGRESS:"
+
+
+def _emit_progress(stream, phase: str, **fields) -> None:
+    try:
+        payload = {"phase": phase, **fields}
+        stream.write(PROGRESS_PREFIX + json.dumps(payload, ensure_ascii=False) + "\n")
+        stream.flush()
+    except Exception:
+        pass
 
 
 def _register_cuda_dlls() -> None:
@@ -195,7 +205,7 @@ def _select_whisper_device(requested_device: str) -> tuple[str, str, str | None]
     return "cpu", "int8", "cuda_unavailable"
 
 
-def _run_transcribe(request: dict) -> dict:
+def _run_transcribe(request: dict, progress_stream=None) -> dict:
     _register_cuda_dlls()
     video_path = request.get("video_path")
     mode = request.get("mode", "speech")
@@ -203,9 +213,12 @@ def _run_transcribe(request: dict) -> dict:
     language = request.get("language") or None
     requested_device = request.get("device", "auto")
     vocal_model_req = request.get("vocal_model") or None
+    download_source = request.get("download_source") or "auto"
     whisper_cache = Path(request.get("whisper_cache_dir") or tempfile.gettempdir())
     sep_cache = Path(request.get("separator_cache_dir") or tempfile.gettempdir())
     ffmpeg_path = request.get("ffmpeg_path")
+
+    pstream = progress_stream or sys.stderr
 
     if not isinstance(video_path, str) or not video_path or not Path(video_path).is_file():
         return {"ok": False, "code": "media_invalid", "message": "媒体文件不存在或不可读。"}
@@ -225,6 +238,7 @@ def _run_transcribe(request: dict) -> dict:
         elapsed_sep = None
 
         if mode == "vocal_sep":
+            _emit_progress(pstream, "separating", model=vocal_model_req or DEFAULT_VOCAL_MODEL)
             try:
                 vocal_path, vocal_model_used, elapsed_sep = _separate_vocals(
                     video_path,
@@ -241,26 +255,86 @@ def _run_transcribe(request: dict) -> dict:
         from faster_whisper import WhisperModel
 
         device, compute_type, fallback_reason = _select_whisper_device(requested_device)
-        t0 = time.monotonic()
+        t_stage = time.monotonic()
+
+        # Resolve local model cache (flat or HF snapshot) and auto-download large-v3-turbo with ModelScope fallback.
+        model_ref = model_name
+        model_downloaded = False
+        download_source_used = "cached"
+        elapsed_model_download = 0.0
         try:
-            whisper_model = WhisperModel(
-                model_name,
-                device=device,
-                compute_type=compute_type,
-                download_root=str(whisper_cache),
-            )
-        except Exception as exc:
-            if requested_device == "auto" and device == "cuda":
-                fallback_reason = f"cuda_init_failed:{type(exc).__name__}"
-                device, compute_type = "cpu", "int8"
+            root_dir = Path(__file__).resolve().parents[1]
+            if str(root_dir) not in sys.path:
+                sys.path.insert(0, str(root_dir))
+            from frametrace.local_ai import download_whisper_model, resolve_cached_whisper_model
+
+            cached_dir = resolve_cached_whisper_model(whisper_cache, model_name)
+            if cached_dir is not None:
+                model_ref = str(cached_dir)
+            elif model_name in ("large-v3-turbo", "turbo"):
+                dl_t0 = time.monotonic()
+                _emit_progress(pstream, "downloading_model", source=download_source, percent=0.0, model=model_name)
+                local_dir, used_src = download_whisper_model(
+                    whisper_cache,
+                    source=download_source,
+                    on_progress=lambda info: _emit_progress(
+                        pstream,
+                        "downloading_model",
+                        model=model_name,
+                        source=info.get("source"),
+                        switched_from=info.get("switched_from"),
+                        file=info.get("file"),
+                        percent=info.get("percent"),
+                        speed_bps=info.get("speed_bps"),
+                        message=info.get("message"),
+                    ),
+                )
+                model_ref = str(local_dir)
+                download_source_used = used_src
+                model_downloaded = used_src != "cached"
+                elapsed_model_download = round(time.monotonic() - dl_t0, 3)
+            else:
+                download_source_used = download_source
+                if download_source == "hf_mirror" and not os.environ.get("HF_ENDPOINT"):
+                    os.environ["HF_ENDPOINT"] = "https://hf-mirror.com"
+                _emit_progress(pstream, "downloading_model", source=download_source, percent=None, model=model_name)
+        except Exception as dl_exc:
+            # If download_whisper_model failed, let the structured error surface clearly instead of hanging.
+            if model_name in ("large-v3-turbo", "turbo") and type(dl_exc).__name__ == "LocalAIError":
+                return {"ok": False, "code": "transcribe_failed", "message": str(dl_exc)[:400]}
+            if download_source == "hf_mirror" and not os.environ.get("HF_ENDPOINT"):
+                os.environ["HF_ENDPOINT"] = "https://hf-mirror.com"
+
+        load_t0 = time.monotonic()
+        while True:
+            _emit_progress(pstream, "loading_model", device=device, model=model_name, fallback_reason=fallback_reason, cached=(not model_downloaded))
+            try:
                 whisper_model = WhisperModel(
-                    model_name,
+                    model_ref,
                     device=device,
                     compute_type=compute_type,
                     download_root=str(whisper_cache),
                 )
-            else:
+                break
+            except Exception as exc:
+                if requested_device == "auto" and device == "cuda":
+                    fallback_reason = f"cuda_init_failed:{type(exc).__name__}"
+                    device, compute_type = "cpu", "int8"
+                    continue
+                # Only diagnose the cache after the last eligible device fails.
+                if not model_downloaded and model_name in ("large-v3-turbo", "turbo"):
+                    try:
+                        from frametrace.local_ai import verify_whisper_model_integrity
+                        ok, bad_files = verify_whisper_model_integrity(whisper_cache, model_name)
+                        if not ok:
+                            detail = "、".join(bad_files[:3])
+                            raise RuntimeError(f"本地语音模型文件校验未通过（可能已损坏：{detail}），请在「设置 → 本地分析环境」重新下载模型。")
+                    except RuntimeError:
+                        raise
+                    except Exception:
+                        pass
                 raise
+        elapsed_model_load = round(time.monotonic() - load_t0, 3)
 
         if mode == "music":
             vad_filter = False
@@ -289,10 +363,11 @@ def _run_transcribe(request: dict) -> dict:
         if vad_parameters is not None:
             transcribe_kwargs["vad_parameters"] = vad_parameters
 
-        def _collect(seg_iter, cutoff: float, logprob_cutoff: float = -1.0):
+        def _collect(seg_iter, cutoff: float, logprob_cutoff: float = -1.0, *, total_dur: float = 0.0, progress_phase: str = "transcribing"):
             collected = []
             filtered = 0
             covered = 0.0
+            last_emit = 0.0
             for seg in seg_iter:
                 text = (seg.text or "").strip()
                 if not text:
@@ -314,21 +389,60 @@ def _run_transcribe(request: dict) -> dict:
                     "end_seconds": e0,
                     "text": text,
                 })
+                now = time.monotonic()
+                if len(collected) == 1 or now - last_emit >= 0.75:
+                    last_emit = now
+                    _emit_progress(
+                        pstream,
+                        progress_phase,
+                        device=device,
+                        fallback_reason=fallback_reason,
+                        processed_seconds=round(min(e0, total_dur) if total_dur > 0 else e0, 1),
+                        total_seconds=round(total_dur, 1),
+                        segment_count=len(collected),
+                    )
             return collected, filtered, covered
 
+        dec_t0 = time.monotonic()
+        _emit_progress(pstream, "decoding_audio", device=device, fallback_reason=fallback_reason)
         audio_wave = _decode_audio_16k_f32(audio_input, ffmpeg_path)
+        elapsed_audio_decode = round(time.monotonic() - dec_t0, 3)
         audio_duration = len(audio_wave) / 16000.0
         audio_rms = float((audio_wave ** 2).mean() ** 0.5) if len(audio_wave) > 0 else 0.0
+
+        tr_t0 = time.monotonic()
+        _emit_progress(
+            pstream,
+            "transcribing",
+            device=device,
+            fallback_reason=fallback_reason,
+            processed_seconds=0.0,
+            total_seconds=round(audio_duration, 1),
+            segment_count=0,
+        )
         segments_iter, info = whisper_model.transcribe(audio_wave, **transcribe_kwargs)
 
         no_speech_cutoff = 0.8 if mode in ("music", "vocal_sep") else 0.85
-        segments, filtered_hallucinations, covered_seconds = _collect(segments_iter, no_speech_cutoff)
+        segments, filtered_hallucinations, covered_seconds = _collect(
+            segments_iter, no_speech_cutoff, total_dur=audio_duration, progress_phase="transcribing"
+        )
 
         # Auto-recover from Silero VAD starvation on stylized/AIGC/BGM-mixed speech:
         # if audible audio (>=12s, RMS>=0.015) yielded <12% speech coverage under VAD,
         # run one fast no-VAD pass with condition_on_previous_text=False and adopt it
         # only when it recovers materially more genuine speech.
+        vad_retry_used = False
         if vad_filter and audio_duration >= 12.0 and audio_rms >= 0.015 and covered_seconds < audio_duration * 0.12:
+            vad_retry_used = True
+            _emit_progress(
+                pstream,
+                "vad_retry",
+                device=device,
+                fallback_reason=fallback_reason,
+                processed_seconds=0.0,
+                total_seconds=round(audio_duration, 1),
+                segment_count=len(segments),
+            )
             retry_kwargs = {
                 **transcribe_kwargs,
                 "vad_filter": False,
@@ -336,7 +450,9 @@ def _run_transcribe(request: dict) -> dict:
             }
             retry_kwargs.pop("vad_parameters", None)
             alt_iter, alt_info = whisper_model.transcribe(audio_wave, **retry_kwargs)
-            alt_segments, alt_filtered, alt_covered = _collect(alt_iter, 0.75, -0.9)
+            alt_segments, alt_filtered, alt_covered = _collect(
+                alt_iter, 0.75, -0.9, total_dur=audio_duration, progress_phase="vad_retry"
+            )
             alt_chars = sum(len(s["text"]) for s in alt_segments)
             if (
                 len(alt_segments) > len(segments)
@@ -349,7 +465,7 @@ def _run_transcribe(request: dict) -> dict:
                 vad_filter = False
                 fallback_reason = f"{fallback_reason};vad_starved_no_vad_retry" if fallback_reason else "vad_starved_no_vad_retry"
 
-        elapsed_tr = round(time.monotonic() - t0, 3)
+        elapsed_tr = round(time.monotonic() - tr_t0, 3)
         lang = str(getattr(info, "language", "") or "")
         lang_prob = getattr(info, "language_probability", None)
         if isinstance(lang_prob, (int, float)) and math.isfinite(lang_prob):
@@ -370,11 +486,18 @@ def _run_transcribe(request: dict) -> dict:
             "language": lang,
             "language_probability": lang_prob,
             "vad_filter": vad_filter,
+            "vad_retry_used": vad_retry_used,
             "vocal_separated": vocal_separated,
             "vocal_model": vocal_model_used,
             "fallback_reason": fallback_reason,
+            "model_downloaded": model_downloaded,
+            "download_source_used": download_source_used,
+            "elapsed_model_download_seconds": elapsed_model_download,
+            "elapsed_model_load_seconds": elapsed_model_load,
+            "elapsed_audio_decode_seconds": elapsed_audio_decode,
             "elapsed_separate_seconds": elapsed_sep,
             "elapsed_transcribe_seconds": elapsed_tr,
+            "elapsed_total_stage_seconds": round(time.monotonic() - t_stage, 3),
             "filtered_hallucinations": filtered_hallucinations,
             "segments": segments,
         }
@@ -390,6 +513,7 @@ def _run_transcribe(request: dict) -> dict:
 def main(argv: list[str] | None = None) -> int:
     args = argv if argv is not None else sys.argv[1:]
     real_stdout = sys.stdout
+    real_stderr = sys.stderr
     try:
         if "--capabilities" in args:
             result = _probe_capabilities()
@@ -400,7 +524,7 @@ def main(argv: list[str] | None = None) -> int:
                 result = {"ok": False, "code": "transcribe_failed", "message": "无效的转录请求。"}
             else:
                 with contextlib.redirect_stdout(sys.stderr):
-                    result = _run_transcribe(request)
+                    result = _run_transcribe(request, progress_stream=real_stderr)
     except Exception as exc:
         result = {"ok": False, "code": "transcribe_failed", "message": f"转录子进程异常：{type(exc).__name__}: {exc}"}
     real_stdout.write(json.dumps(result, ensure_ascii=False))

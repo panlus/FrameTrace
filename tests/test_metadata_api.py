@@ -84,7 +84,7 @@ class MetadataApiTests(unittest.TestCase):
         self.assertEqual(self.get(item), item)
         health = request(self.server, "GET", "/api/health")
         self.assertFalse(health["capabilities"]["metadata_resolution"])
-        self.assertEqual(health["version"], "1.1.5")
+        self.assertEqual(health["version"], "1.1.7")
 
     def test_timeout_and_extractor_failure_are_atomic(self):
         item = self.save(notes="keep", tags=["keep"])
@@ -205,7 +205,7 @@ class MetadataStorageTests(unittest.TestCase):
                 self.assertNotIn("published_at", [r[1] for r in db.execute("PRAGMA table_info(bookmarks)")])
             store = LibraryStore(path)
             with closing(sqlite3.connect(path)) as db:
-                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 10)
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 12)
                 for table in tables:
                     after = db.execute("SELECT * FROM " + table).fetchall()
                     self.assertEqual([r[:len(before[table][0])] for r in after], before[table])

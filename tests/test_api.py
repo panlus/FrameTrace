@@ -6,6 +6,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
+from frametrace.sources import SOURCES
 from server import create_server
 from tests.helpers import video, workspace_temp
 
@@ -88,7 +89,7 @@ class LocalApiTests(unittest.TestCase):
                 self.assertIn(mime, headers["Content-Type"])
                 self.assertGreater(len(content), 0)
 
-    def test_missing_tool_link_preview_and_search_do_not_fabricate(self):
+    def test_missing_tool_preview_only_links_to_original(self):
         url = "https://youtu.be/dQw4w9WgXcQ"
         status, _, preview = self.request("GET", "/api/discover?q=" + quote(url) + "&source=youtube")
         self.assertEqual(status, 200)
@@ -96,20 +97,17 @@ class LocalApiTests(unittest.TestCase):
         self.assertEqual(len(preview["items"]), 1)
         self.assertFalse(preview["items"][0]["verified"])
         self.assertIsNone(preview["items"][0]["thumbnail_url"])
-        status, _, search = self.request("GET", "/api/discover?q=lighting&source=youtube")
-        self.assertEqual(status, 200)
-        self.assertEqual(search["items"], [])
-        self.assertTrue(search["message"])
-        self.assertTrue(search["external_url"].startswith("https://www.youtube.com/"))
+        self.assertEqual(preview["external_url"], preview["items"][0]["url"])
 
-    def test_other_platforms_use_external_search(self):
-        for source in ["vimeo", "douyin", "xiaohongshu"]:
+    def test_discovery_rejects_keywords_without_search_or_redirect_on_all_platforms(self):
+        for source in SOURCES:
             with self.subTest(source=source):
-                status, _, data = self.request("GET", f"/api/discover?q=cinema&source={source}")
-                self.assertEqual(status, 200)
-                self.assertEqual(data["status"], "external")
-                self.assertEqual(data["items"], [])
-                self.assertTrue(data["external_url"].startswith("https://"))
+                status, headers, data = self.request("GET", f"/api/discover?q=cinema&source={source}")
+                self.assertEqual(status, 400)
+                self.assertEqual(data["error"]["code"], "invalid_input")
+                self.assertIn("视频链接", data["error"]["message"])
+                self.assertNotIn("external_url", data)
+                self.assertNotIn("location", {name.lower() for name in headers})
 
     def test_bookmark_crud_deduplication_and_search(self):
         status, _, created = self.request("POST", "/api/library", video())
@@ -186,7 +184,7 @@ class LocalApiTests(unittest.TestCase):
 
     def test_v06_health_and_all_javascript_modules(self):
         health = self.request("GET", "/api/health")[2]
-        self.assertEqual(health["version"], "1.1.5")
+        self.assertEqual(health["version"], "1.1.7")
         self.assertTrue(health["capabilities"]["tags"])
         self.assertTrue(health["capabilities"]["folders"])
         self.assertTrue(health["capabilities"]["persistent_downloads"])

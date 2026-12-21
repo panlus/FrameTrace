@@ -1,3 +1,3 @@
 """FrameTrace: a local, dependency-free video research library."""
 
-__version__ = "1.1.6"
+__version__ = "1.1.7"

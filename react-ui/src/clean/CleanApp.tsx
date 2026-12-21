@@ -104,9 +104,58 @@ export function CleanApp() {
   const focusNonce = useRef(0);
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+      if (!(event.ctrlKey || event.metaKey)) return;
+      const key = event.key.toLowerCase();
+      if (key === 'k') {
         event.preventDefault();
         setSearchOpen(open => !open);
+        return;
+      }
+      if (key === 'a' && !event.altKey && !event.shiftKey) {
+        const target = event.target instanceof Element ? event.target : null;
+        if (target && (target.closest('input, textarea, [contenteditable="true"], [contenteditable=""]'))) {
+          return;
+        }
+        const selectElement = (el: Element) => {
+          const selection = window.getSelection();
+          if (!selection) return;
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          selection.removeAllRanges();
+          selection.addRange(range);
+        };
+        const openDialog = document.querySelector('dialog.clean-dialog[open]');
+        if (openDialog) {
+          const sel = window.getSelection();
+          const anchorEl = sel && !sel.isCollapsed && sel.anchorNode
+            ? (sel.anchorNode instanceof Element ? sel.anchorNode : sel.anchorNode.parentElement)
+            : null;
+          const scoped = anchorEl?.closest('.clean-selectable, pre, code, [role="alert"]');
+          if (scoped && openDialog.contains(scoped)) {
+            event.preventDefault();
+            selectElement(scoped);
+          } else {
+            event.preventDefault();
+          }
+          return;
+        }
+        const paper = document.querySelector('.clean-paper');
+        if (paper && paper.getBoundingClientRect().height > 0) {
+          event.preventDefault();
+          selectElement(paper);
+          return;
+        }
+        const sel = window.getSelection();
+        const anchorEl = sel && !sel.isCollapsed && sel.anchorNode
+          ? (sel.anchorNode instanceof Element ? sel.anchorNode : sel.anchorNode.parentElement)
+          : null;
+        const scoped = anchorEl?.closest('.clean-selectable, pre, code, [role="alert"]');
+        if (scoped) {
+          event.preventDefault();
+          selectElement(scoped);
+          return;
+        }
+        event.preventDefault();
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -143,6 +192,7 @@ export function CleanApp() {
   analyzeBookmarkRef.current = analyzeBookmark;
   const trackedTaskIds = useRef(new Set<string>());
   const announcedTaskIds = useRef(new Set<string>());
+  const pipelinePollSeq = useRef(0);
   const pending = useRef(new Set<string>());
   const [notice, setNotice] = useState<{ id: number; message: string; kind: string } | null>(null);
   const [noticeHost, setNoticeHost] = useState<HTMLDivElement | null>(null);
@@ -201,49 +251,65 @@ export function CleanApp() {
     return () => controller.abort();
   }, []);
   const runningPipelines = pipelineTasks.filter(isTaskActive);
-  const runningSignature = runningPipelines.map(task => `${task.id}:${task.status}:${task.percent}:${task.phase}`).join('|');
+  const hasRunningPipelines = runningPipelines.length > 0;
+  const changedRef = useRef(changed);
+  changedRef.current = changed;
+  const navigateRef = useRef(navigate);
+  navigateRef.current = navigate;
+  const notifyRef = useRef(notify);
+  notifyRef.current = notify;
   useEffect(() => {
-    if (!runningSignature) return;
+    if (!hasRunningPipelines) return;
     let cancelled = false;
+    let timer: number | undefined;
     const controller = new AbortController();
-    const timer = window.setTimeout(() => {
-      void api.pipelineTasks(controller.signal).then(result => {
+    const poll = async () => {
+      const seq = ++pipelinePollSeq.current;
+      let keepPolling = true;
+      try {
+        const result = await api.pipelineTasks(controller.signal);
         if (cancelled) return;
-        const serverTasks = result.tasks;
-        for (const task of serverTasks) {
-          if (isTaskActive(task)) trackedTaskIds.current.add(task.id);
-        }
-        const relevant = serverTasks.filter(task => trackedTaskIds.current.has(task.id));
-        setPipelineTasks(relevant);
-        for (const task of relevant) {
-          if (isTaskActive(task) || announcedTaskIds.current.has(task.id)) continue;
-          announcedTaskIds.current.add(task.id);
-          if (task.status === 'completed') {
-            changed();
-            setReportsRevision(current => current + 1);
-            notify(task.warnings.length ? `${task.message}（含 ${task.warnings.length} 条提示）` : task.message, 'success');
-            const stillRunningSameBookmark = relevant.some(
-              other => other.id !== task.id && other.bookmark_id === task.bookmark_id && isTaskActive(other),
-            );
-            if (task.report_id && analyzeBookmarkRef.current?.id === task.bookmark_id && !stillRunningSameBookmark) {
-              setAnalyzeBookmark(null);
-              navigate('reports', `r-${task.report_id}`);
-            }
-          } else if (task.status === 'failed') {
-            changed();
-            notify(`${task.bookmark_title}：${task.message || '深度分析失败，请重试。'}`, 'error');
-          } else if (task.status === 'cancelled') {
-            notify(task.message || '深度分析任务已取消。', 'info');
+        if (seq === pipelinePollSeq.current) {
+          const serverTasks = result.tasks;
+          for (const task of serverTasks) {
+            if (isTaskActive(task)) trackedTaskIds.current.add(task.id);
           }
+          const relevant = serverTasks.filter(task => trackedTaskIds.current.has(task.id));
+          setPipelineTasks(relevant);
+          for (const task of relevant) {
+            if (isTaskActive(task) || announcedTaskIds.current.has(task.id)) continue;
+            announcedTaskIds.current.add(task.id);
+            if (task.status === 'completed') {
+              changedRef.current();
+              setReportsRevision(current => current + 1);
+              notifyRef.current(task.warnings.length ? `${task.message}（含 ${task.warnings.length} 条提示）` : task.message, 'success');
+              const stillRunningSameBookmark = relevant.some(
+                other => other.id !== task.id && other.bookmark_id === task.bookmark_id && isTaskActive(other),
+              );
+              if (task.report_id && analyzeBookmarkRef.current?.id === task.bookmark_id && !stillRunningSameBookmark) {
+                setAnalyzeBookmark(null);
+                navigateRef.current('reports', `r-${task.report_id}`);
+              }
+            } else if (task.status === 'failed') {
+              changedRef.current();
+              notifyRef.current(`${task.bookmark_title}：${task.message || '深度分析失败，请重试。'}`, 'error');
+            } else if (task.status === 'cancelled') {
+              notifyRef.current(task.message || '深度分析任务已取消。', 'info');
+            }
+          }
+          keepPolling = relevant.some(isTaskActive);
         }
-      }).catch(reason => {
-        if (!cancelled && !isAbort(reason)) notify(errorMessage(reason), 'error');
-      });
-    }, 900);
-    return () => { cancelled = true; controller.abort(); window.clearTimeout(timer); };
-  }, [runningSignature, changed, navigate, notify]);
+      } catch (reason) {
+        if (!cancelled && !isAbort(reason)) notifyRef.current(errorMessage(reason), 'error');
+      }
+      if (!cancelled && keepPolling) timer = window.setTimeout(() => { void poll(); }, 900);
+    };
+    timer = window.setTimeout(() => { void poll(); }, 900);
+    return () => { cancelled = true; controller.abort(); if (timer !== undefined) window.clearTimeout(timer); };
+  }, [hasRunningPipelines]);
   const startAnalysis = useCallback(async (bookmarkId: number, options: AnalyzeOptions) => {
     const result = await api.analyze(bookmarkId, options);
+    pipelinePollSeq.current += 1;
     const task = result.task;
     trackedTaskIds.current.add(task.id);
     setPipelineTasks(current => [task, ...current.filter(item => item.id !== task.id)]);
@@ -464,7 +530,7 @@ export function CleanApp() {
       <AnimatePresence initial={false}>{updates.open && release?.version && <CleanDialog compact title={'发现新版本 ' + release.version}
         onClose={() => updates.setOpen(false)} busy={Boolean(updates.busy)}>
         <p className="text-sm text-muted-foreground">当前版本 {release.current} · 下载后请手动安装。</p>
-        <p className="whitespace-pre-wrap break-words text-sm">{release.notes || '此版本暂无更新说明。'}</p>
+        <p className="clean-selectable whitespace-pre-wrap break-words text-sm">{release.notes || '此版本暂无更新说明。'}</p>
         {updates.message && <p role="alert">{updates.message}</p>}
         <div className="flex flex-wrap items-center justify-end gap-2">
           <Button size="sm" variant="ghost" disabled={Boolean(updates.busy)} onClick={() => void updates.run({ action: 'skip', version: release.version! })}>跳过此版本</Button>
@@ -491,6 +557,12 @@ export function CleanApp() {
         onStart={startAnalysis}
         onCancelTask={cancelAnalysis}
         onOpenSettings={() => navigate('settings')}
+        onOpenLocalAISettings={() => {
+          navigate('settings');
+          window.setTimeout(() => {
+            document.getElementById('clean-local-ai-settings')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }, 120);
+        }}
         onDownload={item => void actions.download(item)}
         onClose={() => setAnalyzeBookmark(null)}
         notify={notify}
