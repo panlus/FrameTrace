@@ -7,9 +7,9 @@
 
 Collect video references from 11 platforms, generate illustrated shot breakdowns and find scenes by a line of dialogue. **Saving clips requires no AI.**
 
-**1.1.7 candidate build** — You can still read, search and export reports after removing a bookmark or clearing the analysis cache. The downloads and screenshots below are for the published 1.1.6 release.
+**New in 1.1.7** — You can read, search and export existing reports after removing a bookmark or clearing the analysis cache. Open 设置 → 本地分析环境 to install or repair the optional analysis tools.
 
-**[Download the latest release · 1.1.6](https://github.com/panlus/FrameTrace/releases/latest)** · [Changelog (中文)](CHANGELOG.md) · [Report an issue](https://github.com/panlus/FrameTrace/issues) · [中文](README.md)
+**[Download the latest release · 1.1.7](https://github.com/panlus/FrameTrace/releases/latest)** · [Changelog (中文)](CHANGELOG.md) · [Report an issue](https://github.com/panlus/FrameTrace/issues) · [中文](README.md)
 
 ![FrameTrace 1.1.6 in dark mode showing eight references with folders and tags](docs/images/library.png)
 
@@ -17,16 +17,18 @@ Collect video references from 11 platforms, generate illustrated shot breakdowns
 
 ## Choose your download
 
-| Computer | Download 1.1.6 |
+**Before upgrading, quit FrameTrace and back up the entire `data/` folder and any custom download folder.** Version 1.1.7 upgrades the library to schema v12. Version 1.1.6 cannot open the upgraded library. Keep your pre-upgrade backup in case you need to roll back.
+
+| Computer | Download 1.1.7 |
 | --- | --- |
-| Windows x64 · stable | [Windows installer (.exe)](https://github.com/panlus/FrameTrace/releases/download/v1.1.6/FrameTrace-Setup-1.1.6.exe) |
-| macOS 14+ · Apple Silicon (M series) · preview | [Apple Silicon (arm64.dmg)](https://github.com/panlus/FrameTrace/releases/download/v1.1.6/FrameTrace-macOS-1.1.6-arm64.dmg) |
-| macOS 14+ · Intel · preview | [Intel (x86_64.dmg)](https://github.com/panlus/FrameTrace/releases/download/v1.1.6/FrameTrace-macOS-1.1.6-x86_64.dmg) |
+| Windows x64 · stable | [Windows installer (.exe)](https://github.com/panlus/FrameTrace/releases/download/v1.1.7/FrameTrace-Setup-1.1.7.exe) |
+| macOS 14+ · Apple Silicon (M series) · preview | [Apple Silicon (arm64.dmg)](https://github.com/panlus/FrameTrace/releases/download/v1.1.7/FrameTrace-macOS-1.1.7-arm64.dmg) |
+| macOS 14+ · Intel · preview | [Intel (x86_64.dmg)](https://github.com/panlus/FrameTrace/releases/download/v1.1.7/FrameTrace-macOS-1.1.7-x86_64.dmg) |
 
 <details>
 <summary>Installation, signatures and checksums</summary>
 
-Check your download against the [SHA-256 manifest](https://github.com/panlus/FrameTrace/releases/download/v1.1.6/release-manifest-1.1.6.json). Both platforms include the basic download tools.
+Check your download against the [SHA-256 manifest](https://github.com/panlus/FrameTrace/releases/download/v1.1.7/release-manifest-1.1.7.json). Both platforms include the basic download tools.
 
 - **Windows** — Run the unsigned installer, choose a writable folder and open FrameTrace 帧迹.
 - **Mac** — Check the chip or processor in About This Mac. Open the DMG, drag FrameTrace.app to Applications, eject the disk image and launch from Applications. The app has an ad hoc signature and no Developer ID signature. The DMG is unsigned. Neither is notarized by Apple, so macOS may block launch.
@@ -38,7 +40,7 @@ Check your download against the [SHA-256 manifest](https://github.com/panlus/Fra
 
 Quit from the system tray or menu bar and back up `data/` and any custom download folder. On Windows, run the new installer. On Mac, replacing the app keeps the same user data.
 
-Version 1.1.7 upgrades your library to schema v12 on first use. To return to 1.1.6, restore the backup you made before upgrading.
+**To return to 1.1.6**, quit FrameTrace, save a separate copy of your newer data, reinstall 1.1.6 and restore the backup you made before upgrading. Reinstalling the older app alone cannot roll back the library. Your earlier backup will lack any changes made since the upgrade.
 
 **Moving from the old Mac ZIP?** Before you first launch the app, use Finder to copy the entire old `data` folder into `~/Library/Application Support/FrameTrace/`. Keep the `data` folder itself. Avoid overwriting or merging an existing library. Keep the old directory and external media until you have checked all file paths.
 

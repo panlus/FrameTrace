@@ -7,9 +7,9 @@
 
 帧迹帮你收藏 11 个平台的视频参考，按镜头生成图文报告，再用一句旁白找回片段。**只收藏无需 AI。**
 
-**1.1.7 候选构建**　移除收藏或清理分析缓存后仍可阅读、检索和导出已有报告。下方下载链接和截图对应已发布的 1.1.6。
+**1.1.7 新增**　移除收藏或清理分析缓存后，已有报告仍可阅读、检索和导出。在「设置 → 本地分析环境」可补装或修复分析组件。
 
-**[下载最新版 · 1.1.6](https://github.com/panlus/FrameTrace/releases/latest)** · [更新记录](https://github.com/panlus/FrameTrace/blob/main/CHANGELOG.md) · [反馈问题](https://github.com/panlus/FrameTrace/issues) · [English](https://github.com/panlus/FrameTrace/blob/main/README.en.md)
+**[下载最新版 · 1.1.7](https://github.com/panlus/FrameTrace/releases/latest)** · [更新记录](https://github.com/panlus/FrameTrace/blob/main/CHANGELOG.md) · [反馈问题](https://github.com/panlus/FrameTrace/issues) · [English](https://github.com/panlus/FrameTrace/blob/main/README.en.md)
 
 ![帧迹 1.1.6 深色资料库全景，八条片例按收藏夹和标签归类](https://raw.githubusercontent.com/panlus/FrameTrace/main/docs/images/library.png?v=1.1.6)
 
@@ -17,16 +17,18 @@
 
 ## 选哪个安装包？
 
-| 电脑 | 下载 1.1.6 |
+**升级前请退出帧迹，备份整个 `data/` 文件夹和自定义下载目录。** 1.1.7 会将资料库升级到 v12。1.1.6 无法打开升级后的资料库，回退需要升级前的旧备份。
+
+| 电脑 | 下载 1.1.7 |
 | --- | --- |
-| Windows x64 正式版 | [Windows 安装程序 .exe](https://github.com/panlus/FrameTrace/releases/download/v1.1.6/FrameTrace-Setup-1.1.6.exe) |
-| macOS 14+ 预览版 · Apple 芯片（M 系列） | [Apple Silicon · arm64.dmg](https://github.com/panlus/FrameTrace/releases/download/v1.1.6/FrameTrace-macOS-1.1.6-arm64.dmg) |
-| macOS 14+ 预览版 · Intel 处理器 | [Intel · x86_64.dmg](https://github.com/panlus/FrameTrace/releases/download/v1.1.6/FrameTrace-macOS-1.1.6-x86_64.dmg) |
+| Windows x64 正式版 | [Windows 安装程序 .exe](https://github.com/panlus/FrameTrace/releases/download/v1.1.7/FrameTrace-Setup-1.1.7.exe) |
+| macOS 14+ 预览版 · Apple 芯片（M 系列） | [Apple Silicon · arm64.dmg](https://github.com/panlus/FrameTrace/releases/download/v1.1.7/FrameTrace-macOS-1.1.7-arm64.dmg) |
+| macOS 14+ 预览版 · Intel 处理器 | [Intel · x86_64.dmg](https://github.com/panlus/FrameTrace/releases/download/v1.1.7/FrameTrace-macOS-1.1.7-x86_64.dmg) |
 
 <details>
 <summary>安装、签名与校验</summary>
 
-先对照 [SHA-256 清单](https://github.com/panlus/FrameTrace/releases/download/v1.1.6/release-manifest-1.1.6.json) 核验安装包。基础下载工具已内置。
+先对照 [SHA-256 清单](https://github.com/panlus/FrameTrace/releases/download/v1.1.7/release-manifest-1.1.7.json) 核验安装包。基础下载工具已内置。
 
 - **Windows** 运行 EXE，按向导选择可写目录，安装后打开「FrameTrace 帧迹」。EXE 未签名。
 - **Mac** 在「关于本机」查看芯片或处理器。打开 DMG，将 FrameTrace.app 拖进「应用程序」，推出映像后从「应用程序」启动。App 仅临时签名，无 Developer ID 签名，DMG 未签名，均未经 Apple 公证，系统可能阻止打开。
@@ -38,7 +40,7 @@
 
 先从托盘或菜单栏退出，备份 `data/` 和自定义下载目录。Windows 运行新版安装程序，Mac 已使用 App 的用户可直接替换 App，原资料保留。
 
-首次使用 1.1.7 会将资料库升级到 v12。回退到 1.1.6 时请使用升级前的备份。
+**回退到 1.1.6**　先退出帧迹，另存新版资料，再安装 1.1.6 并恢复升级前的旧备份。仅重装旧程序无法回退资料库。旧备份不包含升级后新增的内容。
 
 **从 Mac 旧 ZIP 迁移** 请在首次启动 App 前，用 Finder 把旧版整个 `data` 文件夹复制到 `~/Library/Application Support/FrameTrace/` 下，保留 `data` 这一层。目标已有资料时请勿覆盖或合并。保留旧目录和外部媒体，核对原文件路径。
 
