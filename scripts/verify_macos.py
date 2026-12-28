@@ -15,7 +15,7 @@ SYSTEM = "/usr/bin:/bin:/usr/sbin:/sbin"
 
 
 def run(*args, **kwargs):
-    subprocess.run(args, check=True, timeout=180, **kwargs)
+    subprocess.run(args, check=True, timeout=kwargs.pop("timeout", 180), **kwargs)
 
 
 def check_components(root, home, version):
@@ -32,6 +32,7 @@ def check_components(root, home, version):
     exe, ff = find_yt_dlp(root), downloads.find_ffmpeg()
     if __version__ != version or not exe or not ff or Path(exe).parent != root / "tools" or ff.parent != root / "tools":
         raise RuntimeError("Unexpected build version or non-bundled media tools")
+    print(subprocess.check_output([ff, "-version"], text=True).splitlines()[0], flush=True)
     work = home / "media-check"
     work.mkdir()
     major, minor, patchlevel = updates.version_tuple(version)
@@ -109,23 +110,24 @@ def check_components(root, home, version):
         tracks = json.loads(result)["streams"]
         if (len(tracks) != 1 or tracks[0]["codec_name"] != "h264"
                 or tracks[0]["avg_frame_rate"] != "30000/1001" or tracks[0]["nb_read_frames"] != "30"):
-            raise RuntimeError("Silent MP4 or setts time-base correction failed")
+            raise RuntimeError(f"Silent MP4 or setts time-base correction failed: {tracks}")
         print("Loopback yt-dlp queue passed: original and H.264/AAC. Silent 30000/1001 remux passed.", flush=True)
 
         # Network access depends on the runner. Log only the stage, not URLs or extractor output.
-        stage = "discovery"
-        try:
-            url = "https://www.bilibili.com/video/BV1xZ4y1G7VC"
-            meta = Resolver(exe).discover(url, "bilibili")
-            if meta.get("status") != "resolved":
-                raise RuntimeError()
-            stage = "download"
-            tracks = inspect_tracks(download(url, "editing_mp4"), ff)
-            if not tracks.mp4 or tracks.needs_encoding:
-                raise RuntimeError()
-            print("Bilibili public black-frame clip: discovered, downloaded and decoded", tracks.size)
-        except Exception:
-            print("::warning::Bilibili public black-frame diagnostic unverified at " + stage)
+        for platform, url in (("bilibili", "https://www.bilibili.com/video/BV1xZ4y1G7VC"),
+                              ("youtube", "https://www.youtube.com/watch?v=jNQXAC9IVRw")):
+            stage = "discovery"
+            try:
+                meta = Resolver(exe).discover(url, platform)
+                if meta.get("status") != "resolved":
+                    raise RuntimeError()
+                stage = "download"
+                tracks = inspect_tracks(download(url, "editing_mp4"), ff)
+                if not tracks.mp4 or tracks.needs_encoding:
+                    raise RuntimeError()
+                print(platform, "public clip: discovered, downloaded and decoded", tracks.size)
+            except Exception:
+                print(f"::warning::{platform} public clip diagnostic unverified at {stage}")
     finally:
         manager.close()
 
@@ -144,7 +146,7 @@ def check(app, home, version):
     print("Copied app passed embedded CPython, yt-dlp/EJS, FFmpeg, FFprobe, Node and sidecar probes", flush=True)
     # Re-enter this verifier with the copied app's interpreter and modules, not the checkout.
     run(root / "runtime/python/bin/python3.12", "-I", "-B", Path(__file__).resolve(),
-        "--components", root, home, version, env=env, cwd=home)
+        "--components", root, home, version, env=env, cwd=home, timeout=360)
     state = home / "Library/Application Support/FrameTrace"
     marker = state / "data/.launcher-instance.json"
     proc = subprocess.Popen([exe], env=env, cwd=home)

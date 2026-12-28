@@ -130,7 +130,21 @@ def editing_copy(source: Path, ffmpeg: Path, run) -> Path:
     time_base = _fixed_time_base(source, ffmpeg, before)
     if time_base:
         # Avoid alternating 33/34 ms frames being interpreted as 29.9587 fps in Premiere.
-        args.extend(["-bsf:v", f"setts=time_base={time_base}:pts=PTS:dts=DTS"])
+        rate = 1 / Fraction(time_base)
+        try:
+            version = subprocess.check_output([str(ffmpeg), "-version"], timeout=5,
+                                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except (OSError, subprocess.SubprocessError):
+            raise ToolError(CONVERSION_ERROR, "format_conversion") from None
+        if version.startswith(b"ffmpeg version 6.0"):
+            # FFmpeg 6.0 runs setts on MP4 track ticks. One frame spans exactly 'step' ticks.
+            scale, step = rate.numerator, rate.denominator
+            args.extend(["-video_track_timescale", str(scale), "-bsf:v",
+                         f"setts=time_base=1/{scale}:pts=round(PTS/{step})*{step}:"
+                         f"dts=round(DTS/{step})*{step}:duration={step}"])
+        else:
+            # 6.1 and later can filter in units of whole frames while copying the bitstream.
+            args.extend(["-r:v", str(rate), "-bsf:v", f"setts=time_base={time_base}:pts=PTS:dts=DTS:duration=1"])
     for index, (_, compatible) in enumerate(before.audio):
         args.extend([f"-c:a:{index}", "copy"] if compatible else
                     [f"-c:a:{index}", "aac", f"-b:a:{index}", "192k"])

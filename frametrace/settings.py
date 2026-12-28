@@ -10,6 +10,7 @@ import os
 import re
 import stat
 import threading
+import time
 import uuid
 from pathlib import Path
 
@@ -169,9 +170,17 @@ class SettingsStore:
                     stream.write((json.dumps(settings, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
                     stream.flush()
                     os.fsync(stream.fileno())
-                self._check_path(self.path)
-                self._check_path(temporary)
-                os.replace(temporary, self.path)
+                # Windows may briefly deny replacing an otherwise writable settings file.
+                for attempt in range(3):
+                    self._check_path(self.path)
+                    self._check_path(temporary)
+                    try:
+                        os.replace(temporary, self.path)
+                        break
+                    except PermissionError as exc:
+                        if attempt == 2 or getattr(exc, "winerror", None) not in (5, 32):
+                            raise
+                        time.sleep(0.02)
                 return self._response(settings)
             except OSError as exc:
                 raise SettingsError("无法保存本地设置，请检查 data 目录权限。") from exc
