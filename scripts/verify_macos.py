@@ -113,6 +113,21 @@ def check_components(root, home, version):
             raise RuntimeError(f"Silent MP4 or setts time-base correction failed: {tracks}")
         print("Loopback yt-dlp queue passed: original and H.264/AAC. Silent 30000/1001 remux passed.", flush=True)
 
+        # Repeat the constant-rate H.264 fixture with primed AAC and audio that needs conversion.
+        for audio in ("aac", "pcm_s16le"):
+            case = work / audio
+            case.mkdir()
+            source = case / "input.mkv"
+            run(ff, "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=128x96:r=24:d=1",
+                "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo:d=1",
+                "-c:v", "libx264", "-bf", "3", "-c:a", audio, source)
+            media = editing_copy(source, ff, lambda args, output, phase: run(*args))
+            run(ff, "-v", "error", "-xerror", "-i", media, "-map", "0:v:0", "-map", "0:a:0", "-f", "null", "-")
+            check = inspect_tracks(media, ff)
+            if not check.mp4 or check.needs_encoding or len(check.audio) != 1:
+                raise RuntimeError(f"Unexpected MP4 for {audio}")
+        print("24 fps H.264 with AAC or converted PCM decoded successfully.", flush=True)
+
         # Network access depends on the runner. Log only the stage, not URLs or extractor output.
         for platform, url in (("bilibili", "https://www.bilibili.com/video/BV1xZ4y1G7VC"),
                               ("youtube", "https://www.youtube.com/watch?v=jNQXAC9IVRw")):

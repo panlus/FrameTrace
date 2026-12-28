@@ -70,6 +70,10 @@ def _fixed_time_base(source, ffmpeg, tracks):
         return None
     try:
         fps = Fraction(tracks.millisecond_rate)
+        # Matroska can report 59.94 as 19001/317. Every packet must still match the grid below.
+        broadcast = Fraction(round(fps * 1001 / 1000) * 1000, 1001)
+        if abs(fps - broadcast) * 1_000_000 <= fps:
+            fps = broadcast
         if not 1 <= fps <= 240 or (1000 / fps).denominator == 1:
             return None
         # Bound the optional packet scan. Leave long, variable-rate or ambiguous inputs untouched.
@@ -136,12 +140,18 @@ def editing_copy(source: Path, ffmpeg: Path, run) -> Path:
                                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except (OSError, subprocess.SubprocessError):
             raise ToolError(CONVERSION_ERROR, "format_conversion") from None
+        if version.startswith(b"ffmpeg version 6."):
+            # Negative AAC priming timestamps must not shift a zero-based video off its grid.
+            args.append("-copyts")
         if version.startswith(b"ffmpeg version 6.0"):
-            # FFmpeg 6.0 runs setts on MP4 track ticks. One frame spans exactly 'step' ticks.
+            # When audio is encoded, 6.0 can feed the filter milliseconds instead of MP4 ticks.
+            # In that case keep the original packet timing rather than risk rounding DTS twice.
             scale, step = rate.numerator, rate.denominator
-            args.extend(["-video_track_timescale", str(scale), "-bsf:v",
-                         f"setts=time_base=1/{scale}:pts=round(PTS/{step})*{step}:"
-                         f"dts=round(DTS/{step})*{step}:duration={step}"])
+            args.extend(["-video_track_timescale", str(scale)])
+            if not before.needs_encoding:
+                args.extend(["-bsf:v",
+                             f"setts=time_base=1/{scale}:pts=round(PTS/{step})*{step}:"
+                             f"dts=round(DTS/{step})*{step}:duration={step}"])
         else:
             # 6.1 and later can filter in units of whole frames while copying the bitstream.
             args.extend(["-r:v", str(rate), "-bsf:v", f"setts=time_base={time_base}:pts=PTS:dts=DTS:duration=1"])
