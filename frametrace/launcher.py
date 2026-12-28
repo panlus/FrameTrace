@@ -323,7 +323,9 @@ def _lock_free(data_dir: Path) -> bool:
         lock.release()
 
 
-def stop_running_instance(data_dir: Path, *, app_root: Path = WORKSPACE, timeout: float = 8.0) -> str:
+# Allow for a pending window launch (5s), WM_CLOSE and HTTP drain, download
+# cleanup (8s) and SQLite commit/reply (11s). A normal stop returns immediately.
+def stop_running_instance(data_dir: Path, *, app_root: Path = WORKSPACE, timeout: float = 30.0) -> str:
     """Safely request graceful exit of the exact FrameTrace instance owning `data_dir`.
 
     Never sends blind signals to unverified PIDs.
@@ -395,7 +397,15 @@ def stop_running_instance(data_dir: Path, *, app_root: Path = WORKSPACE, timeout
             if valid_pid and pid != os.getpid():
                 if not _win32_wait_process_exit(pid, max(0.0, deadline - time.monotonic())):
                     return "stop_timeout"
-            return "stopped_gracefully" if _lock_free(data_dir) else "busy"
+            # In-process and non-Windows callers have no process wait. The
+            # listener can already be down while a save still owns the lock.
+            while not _lock_free(data_dir):
+                if read_instance_marker(data_dir) not in (None, doc):
+                    return "busy"
+                if time.monotonic() >= deadline:
+                    return "stop_timeout"
+                time.sleep(0.1)
+            return "stopped_gracefully"
 
     if not _lock_free(data_dir) or is_frametrace_alive(port):
         return "busy"
@@ -706,6 +716,9 @@ class DesktopSupervisor:
                 if time.monotonic() >= deadline:
                     return
                 time.sleep(0.1)
+        # PostMessageW only queued WM_CLOSE. Keep accepting pagehide/keepalive
+        # requests briefly, only when we actually asked an app window to close.
+        time.sleep(0.5)
 
     def _serve(self) -> None:
         try:

@@ -1,3 +1,4 @@
+import { t } from './i18n';
 import { Select as BaseSelect } from '@base-ui/react/select';
 import { BorderBeam } from 'border-beam';
 import { FolderIdentity } from './FolderIdentity';
@@ -39,8 +40,8 @@ const MONO_BEAM_CSS = `[data-beam="{id}"]::before{opacity:0}[data-beam="{id}"]::
 
 /**
  * Hover/focus-activated BorderBeam overlay built on installed `border-beam`.
- * Keeps children mounted in-place (preserving input focus & DOM state) and
- * mounts the beam stylesheet only while engaged, unmounting on fade-out.
+ * Mount on first use and reuse the beam until the control leaves the tree.
+ * Removing its keyframes after every fade can invalidate the whole page.
  */
 export function BeamHover({
   children,
@@ -69,12 +70,14 @@ export function BeamHover({
 }) {
   const { palette } = useBeamPalette();
   const { reducedMotion } = useContext(MotionConfigContext);
-  const [engaged, setEngaged] = useState(false);
+  const [state, setState] = useState<'unused' | 'engaged' | 'resting'>('unused');
+  const engaged = state === 'engaged';
   const active = !disabled && (alwaysActive || engaged);
-  const [mounted, setMounted] = useState(active);
-  useEffect(() => {
-    if (active) setMounted(true);
-  }, [active]);
+  // Brightness and glowSize are baked into the stylesheet. For hover-only
+  // controls, let active and strength handle the fade without rewriting it.
+  const vivid = engaged || !alwaysActive;
+  const engage = () => { if (!disabled) setState('engaged'); };
+  const release = () => { if (engaged) setState('resting'); };
   const baseClass = [
     'clean-beam-hover',
     inline ? 'clean-beam-hover-inline' : '',
@@ -83,15 +86,16 @@ export function BeamHover({
   ].filter(Boolean).join(' ');
   return <div
     className={baseClass}
-    onMouseEnter={() => { if (!disabled) setEngaged(true); }}
-    onMouseLeave={() => setEngaged(false)}
-    onFocusCapture={() => { if (!disabled) setEngaged(true); }}
+    onMouseEnter={engage}
+    onMouseLeave={release}
+    onFocusCapture={engage}
     onBlurCapture={event => {
-      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setEngaged(false);
+      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) release();
     }}
   >
     {children}
-    {mounted && <div className="clean-beam-overlay" aria-hidden="true">
+    {(alwaysActive || state !== 'unused') && <div className="clean-beam-overlay" aria-hidden="true"
+      onAnimationEnd={event => event.stopPropagation()}>
       <BorderBeam
         size={beamSize}
         borderRadius={radius}
@@ -101,13 +105,12 @@ export function BeamHover({
         theme="dark"
         active={active}
         strength={engaged ? engagedStrength : restingStrength}
-        brightness={mono ? (engaged ? 2.15 : 1.95) : (engaged ? 1.5 : 1.38)}
+        brightness={mono ? (vivid ? 2.15 : 1.95) : (vivid ? 1.5 : 1.38)}
         saturation={mono ? 0 : 2.8}
-        glowSize={mono ? (engaged ? 1.45 : 1.25) : (engaged ? 1.55 : 1.3)}
+        glowSize={mono ? (vivid ? 1.45 : 1.25) : (vivid ? 1.55 : 1.3)}
         duration={duration ?? (mono ? 4.8 : 2.4)}
         css={mono ? MONO_BEAM_CSS : VIVID_BEAM_CSS}
         className="clean-beam-overlay-inner"
-        onDeactivate={() => { if (!active) setMounted(false); }}
       >
         <div className="clean-beam-spacer" />
       </BorderBeam>
@@ -177,7 +180,7 @@ export function SearchField({
     <div className="clean-search-shell">
       <Search aria-hidden="true" size={16} className="shrink-0 text-muted-foreground" />
       <input ref={input} type="search" className={className ? `clean-search-input ${className}` : 'clean-search-input'} value={value} onChange={onChange} {...props} />
-      {textValue.length > 0 && <button type="button" className="clean-search-clear" aria-label="清空搜索" title="清空搜索" onClick={() => {
+      {textValue.length > 0 && <button type="button" className="clean-search-clear" aria-label={t("清空搜索", 'Clear search')} title={t("清空搜索", 'Clear search')} onClick={() => {
         if (onClear) {
           onClear();
         } else if (onChange) {
@@ -223,9 +226,14 @@ export function SegmentedStrip({
   </div>;
 }
 
+// Grid pointer capture ends hover. Keep the same beam active throughout the drag.
+type CardDragPhase = 'idle' | 'lifted';
+export const CardDragContext = createContext<CardDragPhase>('idle');
+
 export function MediaCard({ children, className, cardClassName, ...props }: ComponentProps<'div'> & { cardClassName?: string }) {
   const { palette } = useBeamPalette();
   const { reducedMotion } = useContext(MotionConfigContext);
+  const phase = useContext(CardDragContext);
   const [active, setActive] = useState(false);
   return <div
     className="clean-beam-host"
@@ -237,8 +245,10 @@ export function MediaCard({ children, className, cardClassName, ...props }: Comp
     }}
     {...props}
   >
+    {/* Inner radius of the existing 16px shell, avoiding per-render DOM probing. */}
     <BorderBeamCard
-      active={active}
+      borderRadius={15}
+      active={active || phase !== 'idle'}
       beamSize="md"
       colorVariant={palette}
       staticColors={reducedMotion === 'always'}
@@ -268,7 +278,7 @@ export function TagChip({ tag, selected, label, disabled, onClick }: {
 
 export const providers = [
   { value: 'youtube', label: 'YouTube' }, { value: 'bilibili', label: 'Bilibili' },
-  { value: 'vimeo', label: 'Vimeo' }, { value: 'instagram', label: 'Instagram' }, { value: 'tiktok', label: 'TikTok' }, { value: 'x', label: 'X / Twitter' }, { value: 'pinterest', label: 'Pinterest' }, { value: 'reddit', label: 'Reddit' }, { value: 'douyin', label: '抖音' }, { value: 'xiaohongshu', label: '小红书' }, { value: 'mana', label: 'MANA' },
+  { value: 'vimeo', label: 'Vimeo' }, { value: 'instagram', label: 'Instagram' }, { value: 'tiktok', label: 'TikTok' }, { value: 'x', label: 'X / Twitter' }, { value: 'pinterest', label: 'Pinterest' }, { value: 'reddit', label: 'Reddit' }, { value: 'douyin', get label() { return t('抖音', 'Douyin'); } }, { value: 'xiaohongshu', get label() { return t('小红书', 'RedNote'); } }, { value: 'mana', label: 'MANA' },
 ];
 const DialogContainer = createContext<React.RefObject<HTMLDialogElement | null> | undefined>(undefined);
 
@@ -311,17 +321,17 @@ export function Choice({ label, value, placeholder, options, onChange, disabled 
   </div>;
 }
 export function FolderChoice({ folders, value, onChange, disabled, compact = false, cardLayout = false, neutral = false, inDialog = false }: { folders: Folder[]; value: number | null; onChange: (id: number | null) => void; disabled?: boolean; compact?: boolean; cardLayout?: boolean; neutral?: boolean; inDialog?: boolean }) {
-  return <Choice identity neutral={neutral} inDialog={inDialog} compact={compact} cardLayout={cardLayout} label="收藏夹" value={value === null ? 'none' : String(value)} disabled={disabled}
-    options={[{ value: 'none', label: '未分类' }, ...folders.map(folder => ({ value: String(folder.id), label: folder.name, folder }))]}
+  return <Choice identity neutral={neutral} inDialog={inDialog} compact={compact} cardLayout={cardLayout} label={t("收藏夹", 'Folder')} value={value === null ? 'none' : String(value)} disabled={disabled}
+    options={[{ value: 'none', get label() { return t('未分类', 'Unfiled'); } }, ...folders.map(folder => ({ value: String(folder.id), label: folder.name, folder }))]}
     onChange={id => onChange(id === 'none' ? null : Number(id))} />;
 }
 export function TagsEditor({ value, onChange, suggestions, disabled }: { value: string[]; onChange: (tags: string[]) => void; suggestions: string[]; disabled?: boolean }) {
   const id = useId();
   const selected = normalizedTags(value);
   const options = normalizedTags([...suggestions.slice(0, 12), ...selected]);
-  return <div className="clean-field"><label htmlFor={id}>标签（逗号分隔）</label>
+  return <div className="clean-field"><label htmlFor={id}>{t("标签（逗号分隔）", 'Tags (comma-separated)')}</label>
     <input className="clean-editor-input" id={id} disabled={disabled} value={value.join(',')} onChange={event => onChange(event.target.value.split(/[,，]/))} />
-    <div className="flex flex-wrap gap-1.5" role="group" aria-label="已选与推荐标签">{options.map(tag =>
+    <div className="flex flex-wrap gap-1.5" role="group" aria-label={t("已选与推荐标签", 'Selected and suggested tags')}>{options.map(tag =>
       <TagChip key={tag} tag={tag} selected={selected.includes(tag)} disabled={disabled}
         onClick={() => onChange(selected.includes(tag) ? selected.filter(item => item !== tag) : [...selected, tag])} />)}</div>
   </div>;
@@ -334,23 +344,23 @@ export function DialogFormActions({ label, busy, loading = busy, valid, onCancel
   label: string; busy: boolean; loading?: boolean; valid: boolean; onCancel: () => void;
 }) {
   return <footer className="clean-dialog-actions flex flex-wrap items-center justify-end gap-3 border-t border-border pt-4">
-    <BeamHover disabled={busy}><Button className="clean-control rounded-lg" type="button" variant="outline" disabled={busy} onClick={onCancel}>取消</Button></BeamHover>
-    <HaloButton type="submit" isLoading={loading} loadingText="处理中…" disabled={busy || !valid}>{label}</HaloButton>
+    <BeamHover disabled={busy}><Button className="clean-control rounded-lg" type="button" variant="outline" disabled={busy} onClick={onCancel}>{t("取消", 'Cancel')}</Button></BeamHover>
+    <HaloButton type="submit" isLoading={loading} loadingText={t("处理中…", 'Working…')} disabled={busy || !valid}>{label}</HaloButton>
   </footer>;
 }
 
 // The native dialog owns the surface, focus containment and Escape.
-export function CleanDialog({ title, children, onClose, busy = false, compact = false }: { title: string; children: ReactNode; onClose: () => void; busy?: boolean; compact?: boolean }) {
+export function CleanDialog({ title, children, onClose, busy = false, compact = false, footer, returnTo }: { title: string; children: ReactNode; onClose: () => void; busy?: boolean; compact?: boolean; footer?: ReactNode; returnTo?: HTMLElement | null }) {
   const present = useIsPresent();
   const noticeHost = useContext(DialogNoticeHost);
   const ref = useRef<HTMLDialogElement>(null); const id = useId();
   const backdropPointerDown = useRef(false);
   useEffect(() => {
-    const previous = document.activeElement as HTMLElement | null;
+    const previous = returnTo ?? (document.activeElement as HTMLElement | null);
     const dialog = ref.current!; dialog.showModal();
     dialog.querySelector<HTMLInputElement>('form input')?.focus({ preventScroll: true });
     return () => { dialog.close(); previous?.focus({ preventScroll: true }); };
-  }, []);
+  }, [returnTo]);
   return <motion.dialog layoutRoot ref={ref} inert={!present} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: .14, ease: 'easeOut' }} aria-labelledby={id} className="clean-dialog" data-compact={compact || undefined}
     onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}
     onPointerDown={event => { backdropPointerDown.current = event.target === ref.current; }}
@@ -361,11 +371,12 @@ export function CleanDialog({ title, children, onClose, busy = false, compact = 
     <div ref={noticeHost} />
     <DialogContainer.Provider value={ref}><div className="clean-dialog-shell">
       <header className="clean-dialog-header flex shrink-0 items-center justify-between gap-4"><h2 id={id}>{title}</h2>
-        <Button type="button" size="icon" variant="ghost" className="border-0" aria-label="关闭" title="关闭" disabled={busy} onClick={onClose}><X /></Button>
+        <Button type="button" size="icon" variant="ghost" className="border-0" aria-label={t("关闭", 'Close')} title={t("关闭", 'Close')} disabled={busy} onClick={onClose}><X /></Button>
       </header>
       <motion.div layoutScroll className="clean-dialog-body grid min-w-0 gap-4">
         {children}
       </motion.div>
+      {footer}
     </div></DialogContainer.Provider>
   </motion.dialog>;
 }

@@ -26,6 +26,7 @@ class DouyinBridgeError(ToolError):
 def _bridge_error(doc: dict, status: int) -> ToolError:
     code = doc.get("code")
     if code not in ("unsupported_url", "unsupported_content", "timed_out", "cookie_missing",
+                    "deleted", "restricted", "images_only",
                     "cookie_invalid", "cookie_unreadable", "public_unavailable", "no_stream", "network_error",
                     "size_out_of_range", "rate_limited", "download_failed", "internal_error"):
         code = "extraction_failed"

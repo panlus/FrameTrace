@@ -1,10 +1,10 @@
-﻿; FrameTrace v1.1.7 Windows Graphical Installer Script (Inno Setup 6)
+﻿; FrameTrace v1.2.0 Windows Graphical Installer Script (Inno Setup 6)
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.1.7"
+  #define MyAppVersion "1.2.0"
 #endif
 #ifndef SourceStage
-  #define SourceStage "..\release\stage\FrameTrace-win64-1.1.7"
+  #define SourceStage "..\release\stage\FrameTrace-win64-1.2.0"
 #endif
 #ifndef ReleaseOutDir
   #define ReleaseOutDir "..\release"

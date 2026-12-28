@@ -1,13 +1,14 @@
+import { localizedMessage, plural, t, uiError, useLanguage } from './i18n';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Download, RefreshCw, Settings2, Square } from 'lucide-react';
-import { api, errorMessage, isAbort } from '../api';
+import { api, isAbort } from '../api';
 import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { HaloProgress } from '../components/ui/halo-progress';
 import { HaloSwitch } from '../components/ui/halo-switch';
 import type {
   AIProvider, AIProviderModelInfo, AnalysisTemplate, AnalyzeOptions,
-  Bookmark, LocalAIStatus, Notify, PipelineTask, ReasoningEffort, ReportFacts, ReportSummary, VisionMode,
+  Bookmark, LocalAIStatus, CleanNotify, UiMessage, PipelineTask, ReasoningEffort, ReportFacts, ReportSummary, VisionMode,
 } from '../types';
 import { Choice, CleanDialog, DialogFormActions, HaloButton, SegmentedStrip } from './CleanControls';
 
@@ -17,55 +18,55 @@ type LocalTranscribeMode = 'speech' | 'music' | 'vocal_sep' | 'none';
 const MAX_TIER_FRAMES = 64;
 
 const templateItems = [
-  { value: 'auto', label: '自动' },
-  { value: 'visual', label: '视觉拉片' },
-  { value: 'tutorial', label: '技术管线' },
-  { value: 'interview', label: '访谈观点' },
+  { value: 'auto', get label() { return t('自动', 'Auto'); } },
+  { value: 'visual', get label() { return t('视觉拉片', 'Visual'); } },
+  { value: 'tutorial', get label() { return t('技术管线', 'Workflow'); } },
+  { value: 'interview', get label() { return t('访谈观点', 'Interview'); } },
 ];
 
 const reasoningEffortItems = [
-  { value: 'off', label: '关闭' },
-  { value: 'medium', label: '标准' },
-  { value: 'high', label: '深度' },
-  { value: 'xhigh', label: '极致' },
+  { value: 'off', get label() { return t('关闭', 'Off'); } },
+  { value: 'medium', get label() { return t('标准', 'Standard'); } },
+  { value: 'high', get label() { return t('深度', 'High'); } },
+  { value: 'xhigh', get label() { return t('极致', 'Max'); } },
 ];
 
 const framePresetItems = [
-  { value: 'standard', label: '标准' },
-  { value: 'dense', label: '加密动态' },
-  { value: 'hd', label: '高清细节' },
+  { value: 'standard', get label() { return t('标准', 'Standard'); } },
+  { value: 'dense', get label() { return t('加密动态', 'Motion'); } },
+  { value: 'hd', get label() { return t('高清细节', 'Detail'); } },
 ];
 
 const framePresetHints: Record<FramePreset, string> = {
-  standard: '1280p · 每 10 秒补帧 · 最高 64 帧（常规短片、访谈）',
-  dense: '1280p · 每 5 秒加密补帧 · 最高 64 帧（动态图形、快剪 PV）',
-  hd: '1920p 原画细节 · 每 5 秒加密补帧 · 最高 64 帧（节点教程、UI 小字）',
+  get standard() { return t('1280p · 每 10 秒补帧 · 最高 64 帧（常规短片、访谈）', '1280p · Extra frames every 10s · Up to 64 (short films, interviews)'); },
+  get dense() { return t('1280p · 每 5 秒加密补帧 · 最高 64 帧（动态图形、快剪 PV）', '1280p · Extra frames every 5s · Up to 64 (motion graphics, fast cuts)'); },
+  get hd() { return t('1920p 原画细节 · 每 5 秒加密补帧 · 最高 64 帧（节点教程、UI 小字）', '1920p · Extra frames every 5s · Up to 64 (node tutorials, small UI text)'); },
 };
 
 const transcribeModeOptions = [
-  { value: 'speech', label: '旁白 / 访谈 / 教程（自动识别语种）' },
-  { value: 'music', label: 'MV / 轻伴奏唱词' },
-  { value: 'vocal_sep', label: '强配乐 MV（GPU 分离人声）' },
-  { value: 'none', label: '无旁白 / 纯配乐（跳过转录）' },
+  { value: 'speech', get label() { return t('旁白 / 访谈 / 教程（自动识别语种）', 'Narration / interviews / tutorials (auto-detect language)'); } },
+  { value: 'music', get label() { return t('MV / 轻伴奏唱词', 'Music videos / light accompaniment'); } },
+  { value: 'vocal_sep', get label() { return t('强配乐 MV（GPU 分离人声）', 'Loud backing track (GPU vocal separation)'); } },
+  { value: 'none', get label() { return t('无旁白 / 纯配乐（跳过转录）', 'No speech / instrumental only (skip transcription)'); } },
 ];
 
 const transcribeLanguageOptions = [
-  { value: 'auto', label: '自动检测' },
-  { value: 'zh', label: '中文（普通话）' },
-  { value: 'yue', label: '粤语' },
-  { value: 'en', label: '英文' },
-  { value: 'ja', label: '日文' },
-  { value: 'ko', label: '韩文' },
+  { value: 'auto', get label() { return t('自动检测', 'Auto-detect'); } },
+  { value: 'zh', get label() { return t('中文（普通话）', 'Mandarin Chinese'); } },
+  { value: 'yue', get label() { return t('粤语', 'Cantonese'); } },
+  { value: 'en', get label() { return t('英文', 'English'); } },
+  { value: 'ja', get label() { return t('日文', 'Japanese'); } },
+  { value: 'ko', get label() { return t('韩文', 'Korean'); } },
 ];
 
 const detectorOptions = [
-  { value: 'auto', label: '自动' },
-  { value: 'transnetv2', label: 'TransNetV2（GPU）' },
+  { value: 'auto', get label() { return t('自动', 'Auto'); } },
+  { value: 'transnetv2', get label() { return t('TransNetV2（GPU）', 'TransNetV2 (GPU)'); } },
   { value: 'pyscenedetect', label: 'PySceneDetect' },
 ];
 
 const maxTokenOptions = [
-  { value: 'auto', label: '自动（推荐）' },
+  { value: 'auto', get label() { return t('自动（推荐）', 'Auto (recommended)'); } },
   { value: '8192', label: '8K' },
   { value: '16384', label: '16K' },
   { value: '24576', label: '24K' },
@@ -80,25 +81,25 @@ function displayModelId(model?: string | null): string {
 
 function stepLabel(state: string): string {
   switch (state) {
-    case 'completed': return '已完成';
-    case 'reused': return '已复用';
-    case 'running': return '执行中';
-    case 'skipped': return '已跳过';
-    case 'skipped_no_audio': return '无音轨';
-    case 'failed': return '失败';
-    default: return '等待中';
+    case 'completed': return t('已完成', 'Completed');
+    case 'reused': return t('已复用', 'Reused');
+    case 'running': return t('执行中', 'Running');
+    case 'skipped': return t('已跳过', 'Skipped');
+    case 'skipped_no_audio': return t('无音轨', 'No audio');
+    case 'failed': return t('失败', 'Failed');
+    default: return t('等待中', 'Waiting');
   }
 }
 
 function modelLabel(m: AIProviderModelInfo): string {
   const cleanId = displayModelId(m.id);
   const tags: string[] = [];
-  if (m.supports_vision === true) tags.push('看图');
-  else if (m.supports_vision === false) tags.push('纯文本');
-  if (m.supports_video_input === true) tags.push('原生视频');
-  if (m.supports_thinking) tags.push('思考');
-  if (m.is_configured) tags.push('默认');
-  return tags.length > 0 ? `${cleanId}（${tags.join(' · ')}）` : cleanId;
+  if (m.supports_vision === true) tags.push(t('看图', 'Vision'));
+  else if (m.supports_vision === false) tags.push(t('纯文本', 'Text only'));
+  if (m.supports_video_input === true) tags.push(t('原生视频', 'Native video'));
+  if (m.supports_thinking) tags.push(t('思考', 'Reasoning'));
+  if (m.is_configured) tags.push(t('默认', 'Default'));
+  return tags.length > 0 ? t(`${cleanId}（${tags.join(' · ')}）`, `${cleanId} (${tags.join(' · ')})`) : cleanId;
 }
 
 function isTaskRunningStatus(task: PipelineTask): boolean {
@@ -148,13 +149,14 @@ export function CleanAnalyzeDialog({
   onOpenLocalAISettings?: () => void;
   onDownload: (bookmark: Bookmark) => void;
   onClose: () => void;
-  notify: Notify;
+  notify: CleanNotify;
 }) {
+  const language = useLanguage();
   const [providers, setProviders] = useState<AIProvider[]>([]);
   const [reports, setReports] = useState<ReportSummary[]>([]);
   const [localAI, setLocalAI] = useState<LocalAIStatus | null>(null);
   const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState('');
+  const [loadError, setLoadError] = useState<UiMessage>('');
 
   const initialHasLocal = Boolean(bookmark.preprocessed);
   const [template, setTemplate] = useState<AnalysisTemplate>('auto');
@@ -162,7 +164,7 @@ export function CleanAnalyzeDialog({
   const [liveModels, setLiveModels] = useState<AIProviderModelInfo[]>([]);
   const [showAllModels, setShowAllModels] = useState(false);
   const [modelsSource, setModelsSource] = useState<'live' | 'fallback' | ''>('');
-  const [modelsNote, setModelsNote] = useState('');
+  const [modelsNote, setModelsNote] = useState<UiMessage>('');
   const [modelsLoading, setModelsLoading] = useState(false);
   const [modelSelection, setModelSelection] = useState<string>('');
   const [customModel, setCustomModel] = useState('');
@@ -215,7 +217,7 @@ export function CleanAnalyzeDialog({
         }
       })
       .catch(reason => {
-        if (!controller.signal.aborted && !isAbort(reason)) setLoadError(errorMessage(reason));
+        if (!controller.signal.aborted && !isAbort(reason)) setLoadError(uiError(reason));
       })
       .finally(() => {
         if (!controller.signal.aborted) setLoading(false);
@@ -264,7 +266,7 @@ export function CleanAnalyzeDialog({
         if (!signal?.aborted && !isAbort(reason)) {
           setLiveModels([]);
           setModelsSource('fallback');
-          setModelsNote(errorMessage(reason));
+          setModelsNote(uiError(reason));
         }
       })
       .finally(() => {
@@ -326,24 +328,24 @@ export function CleanAnalyzeDialog({
   const effectiveVisionModeOptions = useMemo(() => {
     if (!effectiveSupportsVision) {
       return [
-        { value: 'auto', label: '双模型接力（配视觉眼读图，推荐）' },
-        { value: 'text_only', label: '纯文本（仅读转录与背景）' },
+        { value: 'auto', label: t('双模型接力（配视觉眼读图，推荐）', 'Two models (vision model first, recommended)') },
+        { value: 'text_only', label: t('纯文本（仅读转录与背景）', 'Text only (transcript and context)') },
       ];
     }
     if (providerSupportsNativeVideo) {
       return [
-        { value: 'auto', label: '关键帧序列（默认 · 省流稳健）' },
-        { value: 'native_video', label: '原生音视频流（连续动态 + 配乐音效）' },
-        { value: 'two_stage', label: '双模型接力（另配视觉眼先读图）' },
-        { value: 'text_only', label: '纯文本（仅读转录与背景）' },
+        { value: 'auto', label: t('关键帧序列（默认 · 省流稳健）', 'Keyframes (default, less data)') },
+        { value: 'native_video', label: t('原生音视频流（连续动态 + 配乐音效）', 'Native video (motion, music and sound)') },
+        { value: 'two_stage', label: t('双模型接力（另配视觉眼先读图）', 'Two models (vision model first)') },
+        { value: 'text_only', label: t('纯文本（仅读转录与背景）', 'Text only (transcript and context)') },
       ];
     }
     return [
-      { value: 'auto', label: '关键帧序列（默认）' },
-      { value: 'two_stage', label: '双模型接力（另配视觉眼先读图）' },
-      { value: 'text_only', label: '纯文本（仅读转录与背景）' },
+      { value: 'auto', label: t('关键帧序列（默认）', 'Keyframes (default)') },
+      { value: 'two_stage', label: t('双模型接力（另配视觉眼先读图）', 'Two models (vision model first)') },
+      { value: 'text_only', label: t('纯文本（仅读转录与背景）', 'Text only (transcript and context)') },
     ];
-  }, [effectiveSupportsVision, providerSupportsNativeVideo]);
+  }, [effectiveSupportsVision, providerSupportsNativeVideo, language]);
 
   const resolvedVisionMode: VisionMode = effectiveVisionModeOptions.some(opt => opt.value === visionMode)
     ? visionMode
@@ -386,19 +388,19 @@ export function CleanAnalyzeDialog({
   const prepBlocked = Boolean(needsPreprocessUpgrade && localAI && !localAI.ready.preprocess);
   const prepMissingReason = useMemo(() => {
     if (!localAI || !prepBlocked) return '';
-    if (!localAI.components.ffmpeg.ready) return '未检测到 FFmpeg，无法提取视频关键帧。';
-    if (!localAI.components.ffprobe.ready) return localAI.components.ffprobe.message;
-    if (localAI.components.venv.stale) return localAI.components.venv.message;
-    if (!localAI.components.venv.exists) return 'FFmpeg 已就绪，但尚未初始化本地 AI 分析环境（tools/analysis/.venv）。';
-    return '本地 AI 环境缺少镜头切分组件（PySceneDetect / TransNetV2）。';
-  }, [localAI, prepBlocked]);
+    if (!localAI.components.ffmpeg.ready) return t('未检测到 FFmpeg，无法提取视频关键帧。', 'FFmpeg was not detected. Keyframes cannot be extracted.');
+    if (!localAI.components.ffprobe.ready) return localizedMessage(localAI.components.ffprobe.message);
+    if (localAI.components.venv.stale) return localizedMessage(localAI.components.venv.message);
+    if (!localAI.components.venv.exists) return t('FFmpeg 已就绪，但尚未初始化本地 AI 分析环境（tools/analysis/.venv）。', 'FFmpeg is ready. Set up the local AI environment in tools/analysis/.venv.');
+    return t('本地 AI 环境缺少镜头切分组件（PySceneDetect / TransNetV2）。', 'Shot detection tools are missing (PySceneDetect / TransNetV2).');
+  }, [localAI, prepBlocked, language]);
   const transcribeWillRun = transcribeMode !== 'none' && (!bookmark.transcribed || forceTranscribe || (editingLocalAssets && bookmark.transcript?.mode !== transcribeMode));
   const transcribeMissingReason = useMemo(() => {
     if (!localAI || !transcribeWillRun) return '';
-    if (!localAI.components.faster_whisper.ready) return '尚未安装 faster-whisper 语音转录组件。';
-    if (transcribeMode === 'vocal_sep' && !localAI.components.vocal_separation.ready) return '尚未安装完整的人声分离组件（Audio-Separator）。';
+    if (!localAI.components.faster_whisper.ready) return t('尚未安装 faster-whisper 语音转录组件。', 'Install faster-whisper to transcribe speech.');
+    if (transcribeMode === 'vocal_sep' && !localAI.components.vocal_separation.ready) return t('尚未安装完整的人声分离组件（Audio-Separator）。', 'Install the complete Audio-Separator package for vocal separation.');
     return '';
-  }, [localAI, transcribeWillRun, transcribeMode]);
+  }, [localAI, transcribeWillRun, transcribeMode, language]);
   const formLocked = parallelSlotsFull || prepBlocked || (
     thisRunningTasks.length > 0 && (
       !bookmark.preprocessed || localStageBusyOnThis || needsPreprocessUpgrade || needsTranscribeChange
@@ -407,22 +409,24 @@ export function CleanAnalyzeDialog({
 
   const localAssetSummary = useMemo(() => {
     const frameCount = bookmark.preprocess?.frame_count ?? latestFacts?.frame_count ?? 0;
-    const presetTag = existingPreset === 'hd' ? '1920p 高清 · 5s' : existingPreset === 'dense' ? '1280p · 5s 加密' : '1280p 标准';
-    const frameText = frameCount > 0 ? `${frameCount} 帧（${presetTag}）` : '已切分关键帧';
-    let audioText = '暂无转录';
+    const presetTag = existingPreset === 'hd' ? t('1920p 高清 · 5s', '1920p detail · 5s') : existingPreset === 'dense' ? t('1280p · 5s 加密', '1280p motion · 5s') : t('1280p 标准', '1280p standard');
+    const frameText = frameCount > 0 ? t(`${frameCount} 帧（${presetTag}）`, `${frameCount} ${plural(frameCount, 'frame')} (${presetTag})`) : t('已切分关键帧', 'Keyframes ready');
+    let audioText = t('暂无转录', 'No transcript');
     if (bookmark.transcript) {
+      const count = bookmark.transcript.segment_count;
+      const segments = `${count} ${plural(count, 'segment')}`;
       if (bookmark.transcript.status === 'skipped_no_audio') {
-        audioText = '无音轨';
+        audioText = t('无音轨', 'No audio');
       } else if (bookmark.transcript.mode === 'vocal_sep') {
-        audioText = `人声分离歌词（${bookmark.transcript.segment_count} 段）`;
+        audioText = t(`人声分离歌词（${count} 段）`, `Isolated vocals (${segments})`);
       } else if (bookmark.transcript.mode === 'music') {
-        audioText = `唱词转录（${bookmark.transcript.segment_count} 段）`;
+        audioText = t(`唱词转录（${count} 段）`, `Lyrics (${segments})`);
       } else {
-        audioText = `语音转录（${bookmark.transcript.segment_count} 段）`;
+        audioText = t(`语音转录（${count} 段）`, `Speech (${segments})`);
       }
     }
     return `${frameText} · ${audioText}`;
-  }, [bookmark.preprocess, bookmark.transcript, existingPreset, latestFacts]);
+  }, [bookmark.preprocess, bookmark.transcript, existingPreset, latestFacts, language]);
 
   const showLanguagePicker = transcribeMode === 'music'
     || transcribeMode === 'vocal_sep'
@@ -507,7 +511,7 @@ export function CleanAnalyzeDialog({
       }
       await onStart(bookmark.id, options);
     } catch (reason) {
-      notify(errorMessage(reason), 'error');
+      notify(uiError(reason), 'error');
     } finally {
       setSubmitting(false);
     }
@@ -519,7 +523,7 @@ export function CleanAnalyzeDialog({
     try {
       await onCancelTask(taskId);
     } catch (reason) {
-      notify(errorMessage(reason), 'error');
+      notify(uiError(reason), 'error');
     } finally {
       setCancellingIds(current => current.filter(id => id !== taskId));
     }
@@ -528,28 +532,28 @@ export function CleanAnalyzeDialog({
   const modelChoiceOptions = [
     ...(visibleModels.length > 0
       ? visibleModels.map(m => ({ value: displayModelId(m.id), label: modelLabel(m) }))
-      : (selectedProvider ? [{ value: displayModelId(selectedProvider.model), label: `${displayModelId(selectedProvider.model)}（当前配置）` }] : [])),
-    { value: '__custom__', label: '手动输入模型 ID…' },
+      : (selectedProvider ? [{ value: displayModelId(selectedProvider.model), label: t(`${displayModelId(selectedProvider.model)}（当前配置）`, `${displayModelId(selectedProvider.model)} (configured)`) }] : [])),
+    { value: '__custom__', label: t('手动输入模型 ID…', 'Enter model ID…') },
   ];
 
   const visionEyeOptions = [
-    { value: 'auto', label: '自动匹配视觉眼（同 Key 优先）' },
-    ...sameKeyVisionModels.map(m => ({ value: `same:${displayModelId(m.id)}`, label: `同 Key：${displayModelId(m.id)}` })),
-    ...otherVisionProviders.map(p => ({ value: `provider:${p.id}`, label: `跨配置：${p.name} · ${displayModelId(p.model)}` })),
+    { value: 'auto', label: t('自动匹配视觉眼（同 Key 优先）', 'Auto-select vision model (prefer same key)') },
+    ...sameKeyVisionModels.map(m => ({ value: `same:${displayModelId(m.id)}`, label: t(`同 Key：${displayModelId(m.id)}`, `Same key · ${displayModelId(m.id)}`) })),
+    ...otherVisionProviders.map(p => ({ value: `provider:${p.id}`, label: t(`跨配置：${p.name} · ${displayModelId(p.model)}`, `Other profile · ${p.name} · ${displayModelId(p.model)}`) })),
   ];
 
-  return <CleanDialog title={hasReports ? '重新分析设置' : '深度分析设置'} onClose={onClose}>
+  return <CleanDialog title={hasReports ? t('重新分析设置', 'Analyze again') : t('深度分析设置', 'Analysis settings')} onClose={onClose}>
     <div className="grid min-w-0 gap-4">
       <div className="grid gap-2 border-b border-border pb-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <strong className="text-sm font-semibold">{bookmark.title}</strong>
           <div className="flex flex-wrap items-center gap-2">
-            {!downloaded && <Badge variant="destructive">尚未下载本地视频</Badge>}
-            {reportTotalCount > 0 && <Badge variant="outline" className="clean-badge-ai">{reportTotalCount} 份报告</Badge>}
+            {!downloaded && <Badge variant="destructive">{t('尚未下载本地视频', 'Video not downloaded')}</Badge>}
+            {reportTotalCount > 0 && <Badge variant="outline" className="clean-badge-ai">{reportTotalCount}{t(' 份报告', ` ${plural(reportTotalCount, 'report')}`)}</Badge>}
           </div>
         </div>
         {downloaded && hasLocalAssets && <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-          <span>本地资产：{localAssetSummary}{!editingLocalAssets ? '（直接复用）' : ''}</span>
+          <span>{t('本地资产：', 'Local files · ')}{localAssetSummary}{!editingLocalAssets ? t('（直接复用）', ' (reuse)') : ''}</span>
           <Button
             type="button"
             variant="ghost"
@@ -558,7 +562,7 @@ export function CleanAnalyzeDialog({
             disabled={submitting || (thisRunningTasks.length > 0 && localStageBusyOnThis)}
             onClick={() => setEditingLocalAssets(open => !open)}
           >
-            {editingLocalAssets ? '收起抽帧与转录' : '更改抽帧 / 转录'}
+            {editingLocalAssets ? t('收起抽帧与转录', 'Hide frame and audio options') : t('更改抽帧 / 转录', 'Edit frame and audio options')}
           </Button>
         </div>}
       </div>
@@ -567,82 +571,82 @@ export function CleanAnalyzeDialog({
         const isCancelling = cancellingIds.includes(task.id);
         return <div key={task.id} className="grid gap-3 rounded-lg border border-border p-3" role="status">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-sm font-medium">正在使用「{task.provider_name} / {displayModelId(task.model)}」分析</span>
-            <Badge variant={task.status === 'failed' ? 'destructive' : 'secondary'}>{task.status === 'completed' ? '已完成' : task.status === 'failed' ? '失败' : task.status === 'cancelled' ? '已取消' : '运行中'}</Badge>
+            <span className="text-sm font-medium">{t('正在使用「', 'Analyzing with ')}{task.provider_name} / {displayModelId(task.model)}{t('」分析', '')}</span>
+            <Badge variant={task.status === 'failed' ? 'destructive' : 'secondary'}>{task.status === 'completed' ? t('已完成', 'Completed') : task.status === 'failed' ? t('失败', 'Failed') : task.status === 'cancelled' ? t('已取消', 'Cancelled') : t('运行中', 'Running')}</Badge>
           </div>
-          <HaloProgress label={task.message} value={task.status === 'queued' ? null : task.percent} showValue={task.status !== 'queued'} />
+          <HaloProgress label={localizedMessage(task.message)} value={task.status === 'queued' ? null : task.percent} showValue={task.status !== 'queued'} />
           <div className="flex flex-wrap gap-2 text-xs text-muted-foreground">
-            <Badge variant="outline">1. 镜头切分：{stepLabel(task.steps.preprocess)}{task.timings?.preprocess_seconds != null ? ` (${task.timings.preprocess_seconds}s)` : ''}</Badge>
-            <Badge variant="outline">2. 语音歌词：{stepLabel(task.steps.transcribe)}{task.timings?.transcribe_stage_seconds != null ? ` (${task.timings.transcribe_stage_seconds}s)` : ''}</Badge>
-            <Badge variant="outline">3. AI 报告：{stepLabel(task.steps.analyze)}{task.timings?.analyze_seconds != null ? ` (${task.timings.analyze_seconds}s)` : ''}</Badge>
+            <Badge variant="outline">{t('1. 镜头切分：', '1. Shots · ')}{stepLabel(task.steps.preprocess)}{task.timings?.preprocess_seconds != null ? ` (${task.timings.preprocess_seconds}s)` : ''}</Badge>
+            <Badge variant="outline">{t('2. 语音歌词：', '2. Audio · ')}{stepLabel(task.steps.transcribe)}{task.timings?.transcribe_stage_seconds != null ? ` (${task.timings.transcribe_stage_seconds}s)` : ''}</Badge>
+            <Badge variant="outline">{t('3. AI 报告：', '3. Report · ')}{stepLabel(task.steps.analyze)}{task.timings?.analyze_seconds != null ? ` (${task.timings.analyze_seconds}s)` : ''}</Badge>
           </div>
           {task.warnings.length > 0 && <div className="grid gap-1 text-xs text-muted-foreground">
-            {task.warnings.map((warning, index) => <p key={index} className="m-0">提示：{warning}</p>)}
+            {task.warnings.map((warning, index) => <p key={index} className="m-0">{t('提示：', 'Note · ')}{localizedMessage(warning)}</p>)}
           </div>}
           {(task.status === 'queued' || task.status === 'running') && <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs text-muted-foreground">
               {bookmark.preprocessed && !localStageBusyOnThis && !parallelSlotsFull
-                ? '已有切分数据，下方可直接换模型并行再跑一份，或关闭弹窗继续浏览。'
-                : '可关闭弹窗继续浏览，完成后将自动提示。'}
+                ? t('已有切分数据，下方可直接换模型并行再跑一份，或关闭弹窗继续浏览。', 'Shot data is ready. Start another analysis with a different model or close this dialog to keep browsing.')
+                : t('可关闭弹窗继续浏览，完成后将自动提示。', 'You can keep browsing. FrameTrace will notify you when the analysis is complete.')}
             </span>
             <Button type="button" variant="outline" size="sm" className="clean-control rounded-lg" disabled={isCancelling} onClick={() => void handleCancel(task.id)}>
-              <Square aria-hidden="true" size={13} />{isCancelling ? '正在取消…' : '取消任务'}
+              <Square aria-hidden="true" size={13} />{isCancelling ? t('正在取消…', 'Cancelling…') : t('取消任务', 'Cancel task')}
             </Button>
           </div>}
         </div>;
       })}
 
-      {parallelSlotsFull && <p className="m-0 text-xs text-muted-foreground" role="status">当前并行分析任务已达上限（4 个），请等待任一任务完成后再启动新任务。</p>}
+      {parallelSlotsFull && <p className="m-0 text-xs text-muted-foreground" role="status">{t('当前并行分析任务已达上限（4 个），请等待任一任务完成后再启动新任务。', 'Four analyses are running. Wait for one to finish before starting another.')}</p>}
 
       {downloaded && prepBlocked && <div className="grid gap-2.5 rounded-lg border border-border p-3 text-sm" role="alert">
-        <p className="m-0 font-medium">本地镜头切分环境未就绪</p>
+        <p className="m-0 font-medium">{t('本地镜头切分环境未就绪', 'Local shot detection is unavailable')}</p>
         <p className="m-0 text-xs text-muted-foreground">{prepMissingReason}</p>
         <div className="flex flex-wrap gap-2">
           <Button type="button" size="sm" variant="outline" className="clean-control rounded-lg" onClick={() => { onClose(); (onOpenLocalAISettings ?? onOpenSettings)(); }}>
-            <Settings2 aria-hidden="true" size={14} />前往设置初始化本地 AI
+            <Settings2 aria-hidden="true" size={14} />{t('前往设置初始化本地 AI', 'Set up local AI')}
           </Button>
         </div>
       </div>}
 
       {downloaded && !prepBlocked && transcribeMissingReason && <div className="grid gap-2 rounded-lg border border-border p-3 text-sm" role="status">
-        <p className="m-0 text-xs text-muted-foreground">{transcribeMissingReason} 若直接开始分析，将自动跳过语音转录并仅基于关键帧生成报告。</p>
+        <p className="m-0 text-xs text-muted-foreground">{transcribeMissingReason}{t(' 若直接开始分析，将自动跳过语音转录并仅基于关键帧生成报告。', ' Starting now will skip transcription and use keyframes only.')}</p>
         <div className="flex flex-wrap gap-2">
           <Button type="button" size="sm" variant="outline" className="clean-control rounded-lg" onClick={() => { onClose(); (onOpenLocalAISettings ?? onOpenSettings)(); }}>
-            <Settings2 aria-hidden="true" size={14} />前往设置安装组件
+            <Settings2 aria-hidden="true" size={14} />{t('前往设置安装组件', 'Install in Settings')}
           </Button>
           <Button type="button" size="sm" variant="ghost" onClick={() => { setEditingLocalAssets(true); setTranscribeMode('none'); }}>
-            本次跳过转录
+            {t('本次跳过转录', 'Skip transcription')}
           </Button>
         </div>
       </div>}
 
       {downloaded && !prepBlocked && transcribeWillRun && localAI && !transcribeMissingReason && (localAI.hardware.is_cpu_only || !localAI.ready.whisper_model) && <p className="m-0 text-xs text-muted-foreground" role="status">
-        {localAI.hardware.is_cpu_only && <>当前为<strong className="font-bold text-primary">纯 CPU 模式</strong>（保持 <strong className="font-bold text-primary">large-v3-turbo</strong>），长视频转录耗时较长。</>}
+        {localAI.hardware.is_cpu_only && <>{t('当前为', 'Using ')}<strong className="font-bold text-primary">{t('纯 CPU 模式', 'CPU only')}</strong>{t('（保持 ', ' (keeping ')}<strong className="font-bold text-primary">large-v3-turbo</strong>{t('），长视频转录耗时较长。', '). Long videos may take more time.')}</>}
         {localAI.hardware.is_cpu_only && !localAI.ready.whisper_model && ' '}
-        {!localAI.ready.whisper_model && <>首次转录将自动下载语音模型（约 <strong className="font-bold text-primary">1.5 GiB</strong>），连接较慢时自动切换至<strong className="font-bold text-primary">魔搭社区</strong>。</>}
+        {!localAI.ready.whisper_model && <>{t('首次转录将自动下载语音模型（约 ', 'First use downloads the speech model (about ')}<strong className="font-bold text-primary">1.5 GiB</strong>{t('），连接较慢时自动切换至', '). On slow connections, the download switches to ')}<strong className="font-bold text-primary">{t('魔搭社区', 'ModelScope')}</strong>{t('。', '.')}</>}
       </p>}
 
-      {loadError && <p role="alert" className="m-0 text-sm text-destructive">{loadError}</p>}
+      {loadError && <p role="alert" className="m-0 text-sm text-destructive">{localizedMessage(loadError)}</p>}
 
       {!downloaded ? <div className="grid gap-3 rounded-lg border border-border p-4 text-sm text-muted-foreground">
-        <p className="m-0">深度分析需要读取本机视频来切分镜头、抽取关键帧并按需转录语音。请先下载此视频。</p>
+        <p className="m-0">{t('深度分析需要读取本机视频来切分镜头、抽取关键帧并按需转录语音。请先下载此视频。', 'Download the video to detect shots, extract keyframes and optionally transcribe speech.')}</p>
         <div className="flex flex-wrap justify-end gap-2">
-          <Button type="button" variant="outline" className="clean-control rounded-lg" onClick={onClose}>关闭</Button>
-          <HaloButton type="button" onClick={() => { onDownload(bookmark); onClose(); }}><span className="flex items-center gap-1.5"><Download aria-hidden="true" size={15} />立即下载视频</span></HaloButton>
+          <Button type="button" variant="outline" className="clean-control rounded-lg" onClick={onClose}>{t('关闭', 'Close')}</Button>
+          <HaloButton type="button" onClick={() => { onDownload(bookmark); onClose(); }}><span className="flex items-center gap-1.5"><Download aria-hidden="true" size={15} />{t('立即下载视频', 'Download video')}</span></HaloButton>
         </div>
-      </div> : loading ? <p className="m-0 text-sm text-muted-foreground" role="status">正在读取已配置的 AI 模型…</p>
+      </div> : loading ? <p className="m-0 text-sm text-muted-foreground" role="status">{t('正在读取已配置的 AI 模型…', 'Loading AI models…')}</p>
         : providers.length === 0 ? <div className="grid gap-3 rounded-lg border border-border p-4 text-sm text-muted-foreground">
-          <p className="m-0 font-medium text-foreground">尚未配置 AI 模型 API</p>
-          <p className="m-0">请先前往「设置 → AI 模型与分析 API」填入 DeepSeek、Gemini、OpenAI、MiniMax API Key 或本机 Ollama。</p>
+          <p className="m-0 font-medium text-foreground">{t('尚未配置 AI 模型 API', 'No AI model configured')}</p>
+          <p className="m-0">{t('请先前往「设置 → AI 模型与分析 API」填入 DeepSeek、Gemini、OpenAI、MiniMax API Key 或本机 Ollama。', 'In Settings → AI models and API, add a DeepSeek, Gemini, OpenAI or MiniMax API key, or set up local Ollama.')}</p>
           <div className="flex flex-wrap justify-end gap-2">
-            <Button type="button" variant="outline" className="clean-control rounded-lg" onClick={onClose}>取消</Button>
-            <HaloButton type="button" onClick={() => { onClose(); onOpenSettings(); }}><span className="flex items-center gap-1.5"><Settings2 aria-hidden="true" size={15} />前往设置配置 API</span></HaloButton>
+            <Button type="button" variant="outline" className="clean-control rounded-lg" onClick={onClose}>{t('取消', 'Cancel')}</Button>
+            <HaloButton type="button" onClick={() => { onClose(); onOpenSettings(); }}><span className="flex items-center gap-1.5"><Settings2 aria-hidden="true" size={15} />{t('前往设置配置 API', 'Set up API')}</span></HaloButton>
           </div>
         </div> : <form className="grid gap-4" onSubmit={event => void handleSubmit(event)}>
           <div className="grid min-w-0 gap-1.5">
-            <span className="text-sm font-medium">分析视角</span>
+            <span className="text-sm font-medium">{t('分析视角', 'Analysis template')}</span>
             <SegmentedStrip
-              ariaLabel="分析视角"
+              ariaLabel={t('分析视角', 'Analysis template')}
               fullWidth
               disabled={submitting || formLocked}
               value={template}
@@ -654,37 +658,37 @@ export function CleanAnalyzeDialog({
           <div className="grid gap-3 border-t border-border pt-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-medium text-muted-foreground">
-                模型与推理{modelsSource === 'live' ? `（${visibleModels.length}/${liveModels.length}）` : ''}
+                {t('模型与推理', 'Model and reasoning')}{modelsSource === 'live' ? t(`（${visibleModels.length}/${liveModels.length}）`, ` (${visibleModels.length}/${liveModels.length})`) : ''}
               </span>
               <div className="flex flex-wrap items-center gap-3">
-                {hiddenModelCount > 0 && <label className="flex items-center gap-1.5 text-xs text-muted-foreground">全部模型
-                  <HaloSwitch aria-label="显示全部接口模型" className={showAllModels ? 'clean-switch-checked' : undefined} checked={showAllModels} disabled={submitting || formLocked} onCheckedChange={setShowAllModels} />
+                {hiddenModelCount > 0 && <label className="flex items-center gap-1.5 text-xs text-muted-foreground">{t('全部模型', 'All models')}
+                  <HaloSwitch aria-label={t('显示全部接口模型', 'Show all provider models')} className={showAllModels ? 'clean-switch-checked' : undefined} checked={showAllModels} disabled={submitting || formLocked} onCheckedChange={setShowAllModels} />
                 </label>}
                 <Button type="button" variant="ghost" size="xs" className="rounded-md" disabled={modelsLoading || submitting || formLocked} onClick={() => fetchModels(providerId)}>
-                  <RefreshCw aria-hidden="true" size={12} />{modelsLoading ? '拉取中…' : '刷新列表'}
+                  <RefreshCw aria-hidden="true" size={12} />{modelsLoading ? t('拉取中…', 'Fetching…') : t('刷新列表', 'Refresh')}
                 </Button>
               </div>
             </div>
 
             <div className="grid gap-3 sm:grid-cols-2">
-              <Choice neutral inDialog label="服务商" disabled={submitting || formLocked} value={providerId}
+              <Choice neutral inDialog label={t('服务商', 'Provider')} disabled={submitting || formLocked} value={providerId}
                 options={providers.map(p => ({ value: p.id, label: p.name }))}
                 onChange={handleProviderChange} />
-              <Choice neutral inDialog label="模型" disabled={submitting || formLocked} value={modelSelection}
+              <Choice neutral inDialog label={t('模型', 'Model')} disabled={submitting || formLocked} value={modelSelection}
                 options={modelChoiceOptions}
                 onChange={handleModelChange} />
             </div>
 
-            {modelSelection === '__custom__' && <label className="clean-field" htmlFor="analyze-custom-model">自定义模型 ID
+            {modelSelection === '__custom__' && <label className="clean-field" htmlFor="analyze-custom-model">{t('自定义模型 ID', 'Custom model ID')}
               <input id="analyze-custom-model" className="clean-editor-input" required maxLength={128} disabled={submitting || formLocked}
-                placeholder="例如：gemini-4-carbon / gpt-6.3-astra / MiniMax-M4 / deepseek-flash" value={customModel} onChange={event => setCustomModel(event.target.value)} />
+                placeholder={t('例如：gemini-4-carbon / gpt-6.3-astra / MiniMax-M4 / deepseek-flash', 'e.g. gemini-4-carbon / gpt-6.3-astra / MiniMax-M4 / deepseek-flash')} value={customModel} onChange={event => setCustomModel(event.target.value)} />
             </label>}
-            {modelsNote && <p className="m-0 text-xs text-muted-foreground">{modelsNote}</p>}
+            {modelsNote && <p className="m-0 text-xs text-muted-foreground">{localizedMessage(modelsNote)}</p>}
 
             <div className="grid min-w-0 gap-1.5">
-              <span className="text-sm">思考深度</span>
+              <span className="text-sm">{t('思考深度', 'Reasoning effort')}</span>
               <SegmentedStrip
-                ariaLabel="思考深度"
+                ariaLabel={t('思考深度', 'Reasoning effort')}
                 fullWidth
                 disabled={submitting || formLocked}
                 value={reasoningEffort}
@@ -693,33 +697,33 @@ export function CleanAnalyzeDialog({
               />
             </div>
 
-            <Choice neutral inDialog label="画面输入" disabled={submitting || formLocked} value={resolvedVisionMode}
+            <Choice neutral inDialog label={t('画面输入', 'Visual input')} disabled={submitting || formLocked} value={resolvedVisionMode}
               options={effectiveVisionModeOptions}
               onChange={value => setVisionMode(value as VisionMode)} />
 
             {resolvedVisionMode === 'native_video' && <p className="m-0 text-xs text-muted-foreground">
-              自动生成轻量 720p+原声流直传模型（≤15 分钟），适合纯动态图形、商业 PV 与展演短片，同时保留关键帧配图。
+              {t('自动生成轻量 720p+原声流直传模型（≤15 分钟），适合纯动态图形、商业 PV 与展演短片，同时保留关键帧配图。', 'Send a lightweight 720p video with original audio (up to 15 minutes) to the model. Useful for motion graphics, promos and exhibition videos. Reports still include keyframes.')}
             </p>}
 
-            {showVisionEyePicker && <Choice neutral inDialog label="视觉眼模型" disabled={submitting || formLocked} value={visionEye}
+            {showVisionEyePicker && <Choice neutral inDialog label={t('视觉眼模型', 'Vision model')} disabled={submitting || formLocked} value={visionEye}
               options={visionEyeOptions}
               onChange={setVisionEye} />}
 
             <div className="flex items-center justify-between gap-4 pt-1">
               <div className="grid gap-0.5">
-                <label htmlFor="analyze-web-search" className="cursor-pointer text-sm">联网补充背景与技法</label>
-                <span className="text-xs text-muted-foreground">检索作品展讯与视觉流派；关闭则仅基于影像本体细读</span>
+                <label htmlFor="analyze-web-search" className="cursor-pointer text-sm">{t('联网补充背景与技法', 'Search the web for context and techniques')}</label>
+                <span className="text-xs text-muted-foreground">{t('检索作品展讯与视觉流派；关闭则仅基于影像本体细读', 'Include exhibition details and visual influences, or leave off to focus on the video.')}</span>
               </div>
-              <HaloSwitch id="analyze-web-search" aria-label="联网补充背景与技法" className={webSearch ? 'clean-switch-checked' : undefined} checked={webSearch} disabled={submitting || formLocked} onCheckedChange={setWebSearch} />
+              <HaloSwitch id="analyze-web-search" aria-label={t('联网补充背景与技法', 'Search the web for context and techniques')} className={webSearch ? 'clean-switch-checked' : undefined} checked={webSearch} disabled={submitting || formLocked} onCheckedChange={setWebSearch} />
             </div>
           </div>
 
           {(!hasLocalAssets || editingLocalAssets) && <div className="grid gap-3 border-t border-border pt-3.5">
-            <span className="text-xs font-medium text-muted-foreground">本地画面与音频提取</span>
+            <span className="text-xs font-medium text-muted-foreground">{t('本地画面与音频提取', 'Local video and audio processing')}</span>
             <div className="grid min-w-0 gap-1.5">
-              <span className="text-sm">抽帧规格</span>
+              <span className="text-sm">{t('抽帧规格', 'Frame sampling')}</span>
               <SegmentedStrip
-                ariaLabel="抽帧规格"
+                ariaLabel={t('抽帧规格', 'Frame sampling')}
                 fullWidth
                 disabled={submitting || formLocked}
                 value={framePreset}
@@ -730,47 +734,47 @@ export function CleanAnalyzeDialog({
             </div>
 
             <div className={showLanguagePicker ? 'grid gap-3 sm:grid-cols-2' : 'grid gap-3'}>
-              <Choice neutral inDialog label="音频处理" disabled={submitting || formLocked} value={transcribeMode}
+              <Choice neutral inDialog label={t('音频处理', 'Audio processing')} disabled={submitting || formLocked} value={transcribeMode}
                 options={transcribeModeOptions}
                 onChange={value => setTranscribeMode(value as LocalTranscribeMode)} />
-              {showLanguagePicker && <Choice neutral inDialog label="歌词 / 转录语种" disabled={submitting || formLocked} value={transcribeLanguage}
+              {showLanguagePicker && <Choice neutral inDialog label={t('歌词 / 转录语种', 'Lyrics / transcript language')} disabled={submitting || formLocked} value={transcribeLanguage}
                 options={transcribeLanguageOptions}
                 onChange={setTranscribeLanguage} />}
             </div>
           </div>}
 
-          <label className="clean-field border-t border-border pt-3.5" htmlFor="analyze-prompt-focus">研究焦点（可选）
+          <label className="clean-field border-t border-border pt-3.5" htmlFor="analyze-prompt-focus">{t('研究焦点（可选）', 'Analysis focus (optional)')}
             <input id="analyze-prompt-focus" className="clean-editor-input" maxLength={500} disabled={submitting || formLocked}
-              placeholder="例如：重点拆解动态节奏与配乐对位 / 重点还原 Octane 节点与参数避坑"
+              placeholder={t('例如：重点拆解动态节奏与配乐对位 / 重点还原 Octane 节点与参数避坑', 'e.g. Compare visual rhythm with the score or explain key Octane nodes and settings')}
               value={promptFocus} onChange={event => setPromptFocus(event.target.value)} />
           </label>
 
           <details className="grid gap-3 border-t border-border pt-3 text-sm">
-            <summary className="cursor-pointer text-xs font-medium text-muted-foreground">底层调试参数（切分引擎、采样温度、输出上限与强制重跑）</summary>
+            <summary className="cursor-pointer text-xs font-medium text-muted-foreground">{t('底层调试参数（切分引擎、采样温度、输出上限与强制重跑）', 'Advanced settings (shot detection, temperature, token limit and reruns)')}</summary>
             <div className="grid gap-3 pt-3">
               <div className="grid items-end gap-3 sm:grid-cols-3">
-                <Choice neutral inDialog label="镜头切分引擎" disabled={submitting || formLocked} value={detector}
+                <Choice neutral inDialog label={t('镜头切分引擎', 'Shot detection')} disabled={submitting || formLocked} value={detector}
                   options={detectorOptions}
                   onChange={value => setDetector(value as 'auto' | 'transnetv2' | 'pyscenedetect')} />
-                <Choice neutral inDialog label="最大输出 Token" disabled={submitting || formLocked} value={maxTokens}
+                <Choice neutral inDialog label={t('最大输出 Token', 'Max output tokens')} disabled={submitting || formLocked} value={maxTokens}
                   options={maxTokenOptions} onChange={setMaxTokens} />
-                <label className="clean-field" htmlFor="analyze-temp">采样温度 (0–1.5)
+                <label className="clean-field" htmlFor="analyze-temp">{t('采样温度 (0–1.5)', 'Temperature (0–1.5)')}
                   <input id="analyze-temp" className="clean-editor-input tabular-nums" type="number" step="0.1" min={0} max={1.5}
                     disabled={submitting || formLocked || thinkingActive}
                     value={temperature} onChange={event => setTemperature(event.target.value)} />
                 </label>
               </div>
-              <label className="flex items-center justify-between gap-4 text-xs text-muted-foreground">强制重新切分镜头与关键帧
-                <HaloSwitch aria-label="强制重新切分镜头与关键帧" className={forcePreprocess ? 'clean-switch-checked' : undefined} checked={forcePreprocess} disabled={submitting || (thisRunningTasks.length > 0 && !forcePreprocess)} onCheckedChange={setForcePreprocess} />
+              <label className="flex items-center justify-between gap-4 text-xs text-muted-foreground">{t('强制重新切分镜头与关键帧', 'Detect shots and extract frames again')}
+                <HaloSwitch aria-label={t('强制重新切分镜头与关键帧', 'Detect shots and extract frames again')} className={forcePreprocess ? 'clean-switch-checked' : undefined} checked={forcePreprocess} disabled={submitting || (thisRunningTasks.length > 0 && !forcePreprocess)} onCheckedChange={setForcePreprocess} />
               </label>
-              <label className="flex items-center justify-between gap-4 text-xs text-muted-foreground">强制重新执行语音转录
-                <HaloSwitch aria-label="强制重新执行语音转录" className={forceTranscribe ? 'clean-switch-checked' : undefined} checked={forceTranscribe} disabled={submitting || transcribeMode === 'none' || (thisRunningTasks.length > 0 && !forceTranscribe)} onCheckedChange={setForceTranscribe} />
+              <label className="flex items-center justify-between gap-4 text-xs text-muted-foreground">{t('强制重新执行语音转录', 'Transcribe audio again')}
+                <HaloSwitch aria-label={t('强制重新执行语音转录', 'Transcribe audio again')} className={forceTranscribe ? 'clean-switch-checked' : undefined} checked={forceTranscribe} disabled={submitting || transcribeMode === 'none' || (thisRunningTasks.length > 0 && !forceTranscribe)} onCheckedChange={setForceTranscribe} />
               </label>
             </div>
           </details>
 
           <DialogFormActions
-            label={hasReports ? '用当前配置再解读' : '开始深度分析'}
+            label={hasReports ? t('用当前配置再解读', 'Analyze again') : t('开始深度分析', 'Start analysis')}
             busy={submitting || formLocked}
             loading={submitting}
             valid={Boolean(selectedProvider && effectiveModelId) && !formLocked}

@@ -1,4 +1,4 @@
-"""Generate assets/frametrace.ico and compile zero-console FrameTrace.exe using built-in Windows csc.exe."""
+"""Build the local FrameTrace Beta launcher or a caller-specified release executable."""
 from __future__ import annotations
 
 import os
@@ -30,7 +30,7 @@ def find_csc() -> Path:
 
 def build_launcher(output_exe: Path | None = None, icon_path: Path | None = None) -> tuple[Path, Path]:
     ico = write_brand_ico(icon_path or (ROOT / "assets/frametrace.ico"))
-    exe = Path(output_exe) if output_exe else (ROOT / "FrameTrace.exe")
+    exe = Path(output_exe) if output_exe else (ROOT / "FrameTrace Beta.exe")
     exe.parent.mkdir(parents=True, exist_ok=True)
     cs_source = ROOT / "scripts/FrameTraceLauncher.cs"
     csc = find_csc()
@@ -55,7 +55,7 @@ def build_launcher(output_exe: Path | None = None, icon_path: Path | None = None
     )
     if proc.returncode != 0 or not exe.is_file():
         detail = (proc.stdout or "") + "\n" + (proc.stderr or "")
-        raise RuntimeError(f"csc.exe 编译 FrameTrace.exe 失败（退出码 {proc.returncode}）：\n{detail.strip()}")
+        raise RuntimeError(f"csc.exe 编译 {exe.name} 失败（退出码 {proc.returncode}）：\n{detail.strip()}")
     return ico, exe
 
 

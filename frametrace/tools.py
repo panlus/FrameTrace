@@ -1,6 +1,7 @@
 """Optional yt-dlp integration. No installs, shell, account tokens or global config."""
 from __future__ import annotations
 
+import base64
 import json
 import copy
 import math
@@ -21,7 +22,7 @@ from urllib.parse import parse_qsl, quote, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from .mac_app import is_bundle
-from .sources import SourceError, extract_share_url, parse_metadata_url, parse_video_url, safe_thumbnail, select_thumbnail
+from .sources import SourceError, extract_share_url, parse_metadata_url, parse_video_url, safe_thumbnail, select_thumbnail, x_post_parts
 
 
 class ToolError(RuntimeError):
@@ -202,13 +203,12 @@ def _xhs_note_id(url: str) -> str | None:
 
 
 def _post_identity(source: str, url: str) -> str | None:
+    if source == "x":
+        return x_post_parts(url)[0]
     parts = urlsplit(url)
     path = parts.path.rstrip("/")
     if source == "xiaohongshu":
         return _xhs_note_id(url)
-    if source == "x":
-        match = re.fullmatch(r"/(?:[A-Za-z0-9_]+|i/web)/status/([0-9]+)", path)
-        return match[1] if match else None
     if source == "pinterest":
         match = re.fullmatch(r"/pin/([0-9]+)", path)
         return match[1] if match else None
@@ -224,6 +224,98 @@ def _post_identity(source: str, url: str) -> str | None:
         match = re.fullmatch(r"/(?:p|reel|tv)/([A-Za-z0-9_-]+)", path)
         return match[1] if match else None
     return None
+
+
+def _x_extracted(info: dict, url: str) -> dict:
+    """A yt-dlp playlist can omit photos. Never use its offset as an X index."""
+    post_id, index = x_post_parts(url)
+    entries = info.get("entries", [info]) if isinstance(info, dict) else []
+    selected = None
+    for entry in entries if isinstance(entries, list) else []:
+        if not isinstance(entry, dict) or entry.get("_type", "video") != "video":
+            continue
+        if entry.get("display_id") and str(entry["display_id"]) != post_id:
+            continue
+        links = [entry.get(k) for k in ("webpage_url", "original_url") if entry.get(k)]
+        ids = [x_post_parts(link) if isinstance(link, str) else (None, None) for link in links]
+        if not ids or any(key != post_id or index and slot != index for key, slot in ids):
+            continue
+        if _has_video(entry):
+            if selected is not None:
+                # Two entries echoing the same requested URL cannot identify the selection.
+                raise ToolError(_RETRY["extraction_failed"])
+            selected = {**entry, "title": entry.get("title") or info.get("title")}
+            if not index:
+                break
+    if selected is not None:
+        return selected
+    raise ToolError(_RETRY["extraction_failed"])
+
+
+def _x_video(media: object) -> bool:
+    if not isinstance(media, dict):
+        return False
+    details = media.get("video_info")
+    return (media.get("type") in ("video", "animated_gif")
+            or isinstance(details, dict) and bool(details.get("duration_millis") or details.get("variants")))
+
+
+def _x_media(media, index, *, quoted=None, extra=False, text=False):
+    """Only a complete post can prove that it contains no video."""
+    if isinstance(media, list) and media:
+        if index:
+            if index > len(media) or (isinstance(media[index - 1], dict)
+                                     and media[index - 1].get("type") == "photo"):
+                raise ToolError(_UNAVAILABLE["invalid_media_index"], "invalid_media_index")
+            return media[index - 1] if _x_video(media[index - 1]) else None
+        video = next((item for item in media if _x_video(item)), None)
+        if video:
+            return video
+    if isinstance(quoted, list) and any(_x_video(item) for item in quoted):
+        raise ToolError(_UNAVAILABLE["quoted_video"], "quoted_video")
+    if not extra:
+        if isinstance(media, list) and media and all(isinstance(m, dict) and m.get("type") == "photo" for m in media):
+            raise ToolError(_UNAVAILABLE["images_only"], "images_only")
+        # Syndication can omit mediaDetails. Only a complete text post qualifies,
+        # including when the copied URL names a nonexistent video slot.
+        if text and media in (None, []):
+            raise ToolError(_UNAVAILABLE["text_only"], "text_only")
+    return None
+
+
+def _x_post_evidence(output: str, url: str) -> None:
+    """Read only yt-dlp's in-memory public post response on extraction failure.
+
+    The syndication endpoint may be unavailable. Reuse the extractor's existing
+    response, never log the diagnostic stream or return it to the UI.
+    """
+    post_id, index = x_post_parts(url)
+    lines = iter(output.splitlines())
+    for line in lines:
+        if not (line.startswith("[twitter] Dumping request to https://x.com/i/api/graphql/")
+                and line.partition("?")[0].endswith("/TweetResultByRestId")):
+            continue
+        encoded = next(lines, "")
+        if len(encoded) > OEMBED_MAX_BYTES * 2:
+            continue
+        try:
+            result = json.loads(base64.b64decode(encoded, validate=True))["data"]["tweetResult"]["result"]
+            if result.get("__typename") == "TweetWithVisibilityResults":
+                result = result["tweet"]
+            post = result["legacy"]
+            if result.get("rest_id") != post_id or post.get("id_str") != post_id:
+                continue
+            entities = post["entities"]
+            media = post.get("extended_entities", {}).get("media")
+            quote = result.get("quoted_status_result", {}).get("result", {})
+            quoted = quote.get("legacy", {}).get("extended_entities", {}).get("media")
+            extra = (post.get("is_quote_status") is not False or quote or result.get("card")
+                     or post.get("retweeted_status_result") or entities.get("urls") or post.get("truncated"))
+            text = (isinstance(post.get("full_text"), str) and post["full_text"].strip()
+                    and not entities.get("media") and "extended_entities" not in post)
+            _x_media(media, index, quoted=quoted, extra=extra, text=text)
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+            continue
 
 
 def _x_syndication_token(tweet_id: str) -> str:
@@ -359,12 +451,35 @@ def _xhs_extract_note_fields(note: dict) -> dict:
         published_at = datetime.fromtimestamp(stamp_ms / 1000, timezone.utc).date().isoformat()
     video = note.get("video") if isinstance(note.get("video"), dict) else {}
     consumer = video.get("consumer") if isinstance(video.get("consumer"), dict) else {}
+    origin = _xhs_origin_video_url(consumer.get("originVideoKey"))
+    kind = "video" if origin or note.get("type") == "video" else None
+    images = note.get("imageList")
+    if isinstance(images, list) and not any(note.get(key) for key in (
+            "video", "videoUrl", "videoId", "videoInfo", "quotedNote", "quote", "isQuote", "hasMore")):
+        # A normal note can contain live photos. Inspect every entry, including
+        # the ones after the cover, before calling a note an image-only post.
+        for image in images:
+            if not isinstance(image, dict) or not isinstance(image.get("video"), dict):
+                continue
+            nested = image["video"].get("consumer")
+            origin = _xhs_origin_video_url(nested.get("originVideoKey")) if isinstance(nested, dict) else None
+            if origin:
+                kind = "video"
+                break
+        if (note.get("type") == "normal" and images and note.get("imageCount", len(images)) == len(images)
+                and all(isinstance(image, dict) and (image.get("urlDefault") or image.get("url") or image.get("infoList"))
+                        and not any(image.get(key) for key in ("video", "videoUrl", "videoInfo", "livePhoto", "stream"))
+                        for image in images)):
+            kind = "images_only"
+        elif note.get("type") == "text" and not images and isinstance(note.get("desc"), str) and note["desc"].strip():
+            kind = "text_only"
     return {
-        "title": clean_title,
+        "title": clean_title or (note["desc"].strip()[:500] if isinstance(note.get("desc"), str) else None),
         "author": author,
         "published_at": published_at,
         "thumbnail_url": _xhs_best_cover(note),
-        "origin_video_url": _xhs_origin_video_url(consumer.get("originVideoKey")),
+        "origin_video_url": origin,
+        "media_kind": kind,
     }
 
 
@@ -379,15 +494,25 @@ def _xhs_page_data(url: str, note_id: str) -> dict:
     h5_url = f"https://www.xiaohongshu.com/discovery/item/{note_id}{query}"
     state = _xhs_read_initial_state(h5_url, XHS_IOS_UA)
     if isinstance(state, dict):
-        h5_note = (((state.get("noteData") or {}).get("data") or {}).get("noteData"))
-        if isinstance(h5_note, dict) and (not h5_note.get("noteId") or h5_note.get("noteId") == note_id):
+        note_data = state.get("noteData")
+        data = note_data.get("data") if isinstance(note_data, dict) else None
+        h5_note = data.get("noteData") if isinstance(data, dict) else None
+        identity = (h5_note.get("noteId") or h5_note.get("id")) if isinstance(h5_note, dict) else None
+        if isinstance(h5_note, dict) and identity in (None, note_id):
             data = _xhs_extract_note_fields(h5_note)
+            if not identity:
+                # Older H5 pages can enrich an existing video without providing an ID.
+                # Their media type is not evidence for rejecting the submitted URL.
+                data["media_kind"] = None
             if any(data.values()):
                 return data
     pc_state = _xhs_read_initial_state(url, XHS_DESKTOP_UA)
     if isinstance(pc_state, dict):
-        pc_note = (((pc_state.get("note") or {}).get("noteDetailMap") or {}).get(note_id) or {}).get("note")
-        if isinstance(pc_note, dict):
+        note = pc_state.get("note")
+        details = note.get("noteDetailMap") if isinstance(note, dict) else None
+        entry = details.get(note_id) if isinstance(details, dict) else None
+        pc_note = entry.get("note") if isinstance(entry, dict) else None
+        if isinstance(pc_note, dict) and pc_note.get("noteId", note_id) == note_id:
             return _xhs_extract_note_fields(pc_note)
     return {}
 
@@ -543,11 +668,150 @@ def find_yt_dlp(workspace: Path) -> str | None:
     return None
 
 
-def _message(stderr: str) -> str:
-    # Do not return multi-megabyte logs or terminal control sequences to the UI.
-    lines = [line.strip() for line in stderr[-STDERR_TAIL_CHARS:].splitlines() if line.strip()]
-    message = lines[-1] if lines else "yt-dlp 未返回可用结果。"
-    return "".join(char for char in message if ord(char) >= 32)[:600]
+YTDLP_DOWNLOAD_SOURCES = frozenset({"youtube", "bilibili", "xiaohongshu", "vimeo", "pinterest", "tiktok"})
+
+_UNAVAILABLE = {
+    "images_only": "该帖子仅含图片，无法收藏为视频。",
+    "text_only": "该帖子仅含文字，无法收藏为视频。",
+    "quoted_video": "视频来自引用的原帖，请打开原帖并复制它的链接。",
+    "invalid_media_index": "此序号没有可用视频，请从原帖重新复制视频链接。",
+    "login_required": "平台要求登录，请先在原平台登录并确认视频可播放。",
+    "protected_account": "该账号已设为受保护状态，请在原平台确认访问权限。",
+    "restricted": "此内容的访问受到限制，请在原平台确认是否可播放。",
+    "deleted": "平台已确认该内容被删除。",
+    "unsupported_url": "请检查链接格式，复制完整的公开帖子或视频链接。",
+}
+_RETRY = {
+    "timed_out": "解析超时，请稍后重试。",
+    "network_error": "暂时无法连接平台，请检查网络后重试。",
+    "rate_limited": "平台请求过于频繁，请稍后重试。",
+    "tool_missing": "未检测到可用的 yt-dlp，请检查下载组件。",
+    "response_too_large": "平台返回数据过大，已停止解析。",
+    "short_link": "短链接暂时无法核实，请从浏览器复制完整链接。",
+    "douyin_missing": "未检测到抖音组件，请检查平台设置。",
+    "douyin_disabled": "抖音组件未启用，请使用桌面启动器打开帧迹。",
+    "douyin_start_failed": "抖音组件启动失败，请退出帧迹后重新打开。",
+    "douyin_stopped": "本机抖音服务已停止，请重新打开帧迹。",
+    "cookie_missing": "未找到本机平台登录信息，请检查平台设置。",
+    "cookie_invalid": "登录信息已失效或访问受限，请在原平台确认视频可播放。",
+    "cookie_unreadable": "无法读取本机登录信息，请检查平台设置。",
+    "public_unavailable": "抖音没有返回公开详情，请在原平台确认视频可播放。",
+    "no_stream": "暂时未能核实可播放的视频流。",
+    "extraction_failed": "暂时无法核实视频，请确认原帖能播放后重试。",
+}
+
+
+def _extract_error(stderr: str, source: str) -> ToolError:
+    """Classify only explicit errors. A 404 or 'no video found' proves no content type."""
+    lines = stderr[-STDERR_TAIL_CHARS:].lower().splitlines()
+    fatal = next((line for line in reversed(lines) if line.startswith("error:")), "")
+    reason = re.sub(r"https?://\S+", "", fatal or (lines[-1] if lines else ""))
+    code = "extraction_failed"
+    if source == "x" and re.search(r"\b(?:video #\d+ is unavailable|media #\d+ is not a video)\b", reason):
+        code = "invalid_media_index"
+    elif re.search(r"\b(?:tweet|post|video|content) (?:has been|was|is) deleted(?: by [^.!]+)?(?:[.!]|$)", reason):
+        code = "deleted"
+    elif re.search(r"\b(?:protected account|tweets are protected|account is protected|protected tweets?)\b", reason):
+        code = "protected_account"
+    elif re.search(r"\b(?:login required|(?:log|sign) in to (?:watch|view|confirm|access)|"
+                   r"only works when logged-in|authentication is required|requires (?:login|authentication)|"
+                   r"you must (?:log|sign) in)\b", reason):
+        code = "login_required"
+    elif re.search(r"\b(?:private video|(?:video|post|account) is private|not available in your (?:country|region)|"
+                   r"geo[- ]restricted|access (?:is )?restricted|age[- ]restricted)\b", reason):
+        code = "restricted"
+    elif re.search(r"\b(?:timed out|timeout)\b", reason):
+        code = "timed_out"
+    elif "http error 429" in reason or "too many requests" in reason:
+        code = "rate_limited"
+    elif re.search(r"network is unreachable|connection (?:refused|reset)|name resolution|getaddrinfo failed", reason):
+        code = "network_error"
+    return ToolError(_UNAVAILABLE.get(code) or _RETRY[code], code)
+
+
+def discovery_success(source: str, metadata: dict, download_sources: set[str]) -> dict:
+    message = "已获取视频信息；平台未提供部分字段。" if metadata.get("missing_fields") else "已获取视频信息。"
+    if source == "vimeo":
+        message += " 仅核实元数据，不代表可下载。"
+    can_download = source in download_sources
+    if not can_download:
+        message += " 本机下载组件暂不可用，可先收藏。"
+    return {"status": "resolved", "message": message, "can_download": can_download}
+
+
+def discovery_failure(video: dict, error: ToolError, download_sources: set[str]) -> dict:
+    code = error.code
+    url, source = video["url"], video["source"]
+    if code == "unsupported_url" and urlsplit(url).hostname in ("b23.tv", "xhslink.com", "www.xhslink.com"):
+        code = "short_link"
+    blocked = code in _UNAVAILABLE and not (code == "login_required" and source in ("bilibili", "vimeo"))
+    message = _UNAVAILABLE.get(code) or _RETRY.get(code, _RETRY["extraction_failed"])
+    can_download = (not blocked and source in download_sources
+                    and not (source == "xiaohongshu" and code == "short_link")
+                    and code not in ("douyin_missing", "douyin_disabled", "douyin_start_failed", "douyin_stopped"))
+    if not blocked:
+        if source == "xiaohongshu" and code == "short_link":
+            message = "可先收藏短链接。解析或下载请打开笔记，复制浏览器地址栏中的完整链接。"
+        elif can_download:
+            message += " 可先收藏链接，也可单独尝试下载。"
+        else:
+            message += " 可先收藏链接。"
+    return {"status": "unavailable" if blocked else "unverified", "items": [] if blocked else [video],
+            "can_download": can_download,
+            "external_url": url, "error_code": code, "message": message}
+
+
+def _has_video(info: dict, *, require_stream: bool = False) -> bool:
+    """Evidence from a social extractor, never a title or preview image alone."""
+    def non_video(fmt):
+        return (fmt.get("media_type") in ("image", "photo", "text", "audio")
+                or fmt.get("vcodec") in ("none", "images")
+                or fmt.get("ext") in ("jpg", "jpeg", "png", "webp", "avif", "m4a", "mp3", "aac", "opus", "wav"))
+
+    if non_video(info):
+        return False
+    duration = info.get("duration")
+    if not require_stream and (info.get("media_type") == "video"
+                               or type(duration) in (float, int) and 0 < duration <= 31536000):
+        return True
+    formats = info.get("formats")
+    formats = formats if isinstance(formats, list) else []
+    # For TikTok, a slideshow's duration and cover can belong to its soundtrack.
+    # Prefer the actual formats to summary fields when the extractor supplies them.
+    candidates = formats if require_stream and formats else [info, *formats]
+    for fmt in candidates:
+        if not isinstance(fmt, dict) or non_video(fmt):
+            continue
+        codec = fmt.get("vcodec")
+        if fmt.get("media_type") == "video" or (isinstance(codec, str) and codec and codec != "unknown"):
+            return True
+        if (fmt.get("ext") in ("mp4", "webm", "mov", "mkv", "m4v")
+                and (not require_stream or fmt.get("acodec") in (None, "none") or fmt.get("height"))):
+            return True
+    return False
+
+
+def _tiktok_matches(info: dict, url: str) -> bool:
+    """Reject conflicting identities on either the post or the selected entry."""
+    if info.get("id") is not None and str(info["id"]) != url.rsplit("/", 1)[-1]:
+        return False
+    try:
+        return all(parse_metadata_url(info[key])["url"] == url
+                   for key in ("webpage_url", "original_url") if info.get(key))
+    except SourceError:
+        return False
+
+
+def _social_video(info: dict, *, tiktok_url: str | None = None) -> dict:
+    if not isinstance(info, dict) or (tiktok_url and not _tiktok_matches(info, tiktok_url)):
+        raise ToolError(_RETRY["extraction_failed"])
+    entries = info.get("entries", [info])
+    for entry in entries if isinstance(entries, list) else []:
+        if (isinstance(entry, dict) and entry.get("_type", "video") == "video"
+                and _has_video(entry, require_stream=bool(tiktok_url))
+                and (not tiktok_url or entry is info or _tiktok_matches(entry, tiktok_url))):
+            return {**entry, "title": entry.get("title") or info.get("title")}
+    raise ToolError(_RETRY["extraction_failed"])
 
 
 class Resolver:
@@ -594,6 +858,8 @@ class Resolver:
             raise ToolError("抖音解析服务未返回有效的规范视频链接。")
         if requested_url.startswith("https://www.douyin.com/video/") and canonical != requested_url:
             raise ToolError("抖音返回的视频链接与请求不匹配。")
+        if data.get("kind") == "image_album" or (data.get("kind") != "video" and not _has_video(data)):
+            raise ToolError(_RETRY["extraction_failed"])
         upload_date = None
         published = data.get("published_at")
         if isinstance(published, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", published, re.ASCII):
@@ -651,18 +917,24 @@ class Resolver:
             resolved = self._mana_resolve(video["url"])
             self._remember(resolved)
             return resolved
+        info = None
         try:
             info = self._extract(video["url"])
-            if video["source"] == "x" and isinstance(info, dict) and info.get("_type") == "playlist":
-                entries = info.get("entries")
-                if isinstance(entries, list) and entries and isinstance(entries[0], dict):
-                    info = entries[0]
+            if video["source"] == "x":
+                info = _x_extracted(info, video["url"])
+            elif video["source"] == "tiktok":
+                info = _social_video(info, tiktok_url=video["url"])
             if video["source"] in ("xiaohongshu", "x", "pinterest", "reddit", "instagram"):
                 expected_id = _post_identity(video["source"], video["url"])
                 candidate = info.get("webpage_url") or info.get("original_url") or video["url"] if isinstance(info, dict) else None
                 if (not isinstance(info, dict) or not expected_id
                         or not isinstance(candidate, str) or _post_identity(video["source"], candidate) != expected_id):
                     raise ToolError("未取得此视频的有效元数据，或提取器返回了不同/不受支持的视频链接。")
+                if video["source"] != "x":
+                    info = _social_video(info)
+                    selected_url = info.get("webpage_url") or info.get("original_url") or video["url"]
+                    if not isinstance(selected_url, str) or _post_identity(video["source"], selected_url) != expected_id:
+                        raise ToolError(_RETRY["extraction_failed"])
                 info = {**info, "webpage_url": video["url"]}
             resolved = self._video(info, video["url"])
             if resolved is None or resolved["url"] != video["url"]:
@@ -691,7 +963,7 @@ class Resolver:
                     resolved["metadata_status"] = "partial" if resolved["missing_fields"] else "complete"
             elif video["source"] == "pinterest" and not resolved.get("author"):
                 try:
-                    public = self._pinterest_public(video["url"], timeout=4.0)
+                    public = self._pinterest_public(video["url"], timeout=4.0, enrich=True)
                     if public.get("author"):
                         resolved["author"] = public["author"]
                         if "author" in resolved["missing_fields"]:
@@ -700,15 +972,38 @@ class Resolver:
                 except ToolError:
                     pass
         except ToolError as primary_error:
+            if primary_error.code in _UNAVAILABLE or primary_error.code in ("timed_out", "rate_limited"):
+                raise
             if video["source"] == "vimeo":
                 # Use the same validated canonical identity for every metadata operation.
                 # This retrieves metadata only; it does not establish download access.
                 resolved = self._vimeo_public(video["url"])
+            elif video["source"] == "xiaohongshu":
+                note_id = _xhs_note_id(video["url"])
+                if not note_id or primary_error.code != "extraction_failed":
+                    raise
+                if info is not None:
+                    candidate = info.get("webpage_url") or info.get("original_url") or video["url"]
+                    if not isinstance(candidate, str) or _xhs_note_id(candidate) != note_id:
+                        raise
+                data = _xhs_page_data(video["url"], note_id)
+                kind = data.get("media_kind")
+                if kind in ("images_only", "text_only"):
+                    raise ToolError(_UNAVAILABLE[kind], kind) from None
+                if kind != "video":
+                    raise
+                resolved = self._video({"title": data.get("title"), "uploader": data.get("author"),
+                                        "thumbnail": data.get("thumbnail_url"),
+                                        "upload_date": (data.get("published_at") or "").replace("-", "")}, video["url"])
+                if not resolved:
+                    raise
             elif video["source"] in ("x", "pinterest", "reddit"):
                 fallback_fn = {"x": self._x_public, "pinterest": self._pinterest_public, "reddit": self._reddit_public}[video["source"]]
                 try:
                     resolved = fallback_fn(video["url"])
-                except ToolError:
+                except ToolError as fallback_error:
+                    if fallback_error.code in _UNAVAILABLE:
+                        raise
                     raise primary_error from None
             else:
                 raise
@@ -772,7 +1067,7 @@ class Resolver:
 
     @staticmethod
     def _x_public(canonical_url: str) -> dict:
-        tweet_id = _post_identity("x", canonical_url)
+        tweet_id, index = x_post_parts(canonical_url)
         if not tweet_id:
             raise ToolError("X 公开元数据暂不可用。", "public_metadata_unavailable")
         endpoint = f"https://cdn.syndication.twimg.com/tweet-result?id={tweet_id}&token={_x_syndication_token(tweet_id)}"
@@ -782,18 +1077,27 @@ class Resolver:
                 raise ValueError("Mismatched X tweet identity")
             text = info.get("text")
             title = " ".join(text.replace("\x00", "").split()) if isinstance(text, str) else ""
+            quote = info.get("quoted_tweet") or info.get("quoted_status")
+            quoted = quote.get("mediaDetails") if isinstance(quote, dict) else None
+            entities = info.get("entities") if isinstance(info.get("entities"), dict) else {}
+            extra = (info.get("is_quote_status") or info.get("truncated") or entities.get("urls")
+                     or any(info.get(key) is not None for key in ("quoted_tweet", "quoted_status", "card",
+                                                                "video", "retweeted_status", "extended_entities")))
+            media = _x_media(info.get("mediaDetails"), index, quoted=quoted, extra=extra,
+                             text=bool(title and isinstance(info.get("entities"), dict)
+                                       and not entities.get("media") and not info.get("photos")))
+            if not media:
+                raise ValueError("No confirmed X video")
             user = info.get("user") if isinstance(info.get("user"), dict) else {}
             author = user.get("name") or user.get("screen_name")
             if not title and isinstance(author, str) and author.strip():
                 title = f"{author.strip()} - X {tweet_id}"
             if not title:
                 raise ValueError("Missing X title")
-            media_list = info.get("mediaDetails") if isinstance(info.get("mediaDetails"), list) else []
-            first_media = media_list[0] if media_list and isinstance(media_list[0], dict) else {}
-            thumbnail = safe_thumbnail(first_media.get("media_url_https"))
+            thumbnail = safe_thumbnail(media.get("media_url_https"))
             if thumbnail and not ((urlsplit(thumbnail).hostname or "").endswith(".twimg.com") or urlsplit(thumbnail).hostname == "twimg.com"):
                 thumbnail = None
-            duration_ms = (first_media.get("video_info") or {}).get("duration_millis") if isinstance(first_media.get("video_info"), dict) else None
+            duration_ms = media["video_info"].get("duration_millis") if isinstance(media.get("video_info"), dict) else None
             duration = duration_ms / 1000.0 if isinstance(duration_ms, (int, float)) and not isinstance(duration_ms, bool) and duration_ms > 0 else None
             upload_date = None
             created = info.get("created_at")
@@ -815,12 +1119,14 @@ class Resolver:
             raise ToolError("X 公开元数据暂不可用；帖子可能受限或网络不可达。", "public_metadata_unavailable") from exc
 
     @staticmethod
-    def _pinterest_public(canonical_url: str, *, timeout: float = 10.0) -> dict:
+    def _pinterest_public(canonical_url: str, *, timeout: float = 10.0, enrich: bool = False) -> dict:
         endpoint = "https://www.pinterest.com/oembed.json?url=" + quote(canonical_url + "/", safe="")
         try:
             info = _public_json(endpoint, ("www.pinterest.com",), timeout=timeout)
             if info.get("provider_name") != "Pinterest":
                 raise ValueError("Unexpected Pinterest provider")
+            if not enrich and info.get("type") != "video":
+                raise ValueError("Pinterest oEmbed did not identify a video")
             title = info.get("title")
             title = " ".join(title.replace("\x00", "").split()) if isinstance(title, str) else ""
             if not title:
@@ -847,6 +1153,8 @@ class Resolver:
             info = _public_json(endpoint, ("www.reddit.com",))
             if str(info.get("provider_name") or "").lower() != "reddit":
                 raise ValueError("Unexpected Reddit provider")
+            if info.get("type") != "video":
+                raise ValueError("Reddit oEmbed did not identify a video")
             title = info.get("title")
             title = " ".join(title.replace("\x00", "").split()) if isinstance(title, str) else ""
             if not title:
@@ -867,6 +1175,8 @@ class Resolver:
         single = parse_metadata_url(target)
         projected = single["source"] in ("youtube", "bilibili")
         output = ["--print", METADATA_TEMPLATE] if projected else ["--dump-single-json"]
+        if single["source"] == "x":
+            output.extend(("--dump-pages", "--no-quiet"))
         extractor = {
             "tiktok": "TikTok",
             "xiaohongshu": "XiaoHongShu",
@@ -887,9 +1197,15 @@ class Resolver:
         except OSError as exc:
             raise ToolError(SETUP_MESSAGE, "tool_missing") from exc
         if result.returncode:
-            raise ToolError(_message(result.stderr))
+            error = _extract_error(result.stderr, single["source"])
+            if (single["source"] == "x" and error.code == "extraction_failed"
+                    and result.stdout and len(result.stdout) <= METADATA_MAX_BYTES):
+                _x_post_evidence(result.stdout, target)
+            raise error
         if len(result.stdout.encode("utf-8")) > METADATA_MAX_BYTES:
-            raise ToolError("平台返回数据过大，已停止解析。")
+            raise ToolError(_RETRY["response_too_large"], "response_too_large")
+        if single["source"] == "x":
+            result.stdout = result.stdout.rstrip().rsplit("\n", 1)[-1]
         try:
             result = json.loads(result.stdout)
         except (ValueError, TypeError) as exc:
@@ -1008,7 +1324,12 @@ class Resolver:
             _bili_enrich(items)
         return items
 
-    def discover(self, query: str, source: str) -> dict:
+    def discover(self, query: str, source: str, *, download_sources: set[str] | None = None) -> dict:
+        # Standalone metadata callers do not have a DownloadManager or Cobalt service.
+        if download_sources is None:
+            download_sources = set(YTDLP_DOWNLOAD_SOURCES) if self.executable else set()
+            if self.douyin_api is not None:
+                download_sources.add("douyin")
         if not isinstance(query, str) or not query.strip() or len(query) > 4096:
             raise SourceError("请粘贴视频链接或含链接的分享文案。")
         query = query.strip()
@@ -1025,14 +1346,10 @@ class Resolver:
                 video = parse_video_url(expanded)
                 query = video["url"]
             resolved = self.resolve(query)
-            message = "已获取视频信息；平台未提供部分字段。" if resolved["missing_fields"] else "已获取视频信息。"
-            if video["source"] == "vimeo":
-                message += " 仅核实元数据，不代表可下载。"
-            return {"status": "resolved", "items": [resolved], "message": message, "external_url": video["url"]}
+            return {**discovery_success(video["source"], resolved, download_sources),
+                    "items": [resolved], "external_url": video["url"]}
         except ToolError as exc:
-            return {"status": "unverified", "items": [video], "external_url": video["url"],
-                    "error_code": exc.code,
-                    "message": f"解析失败：{exc} 仍可仅收藏此链接（元数据未核实）。"}
+            return discovery_failure(video, exc, download_sources)
 
 
 if __name__ == "__main__":

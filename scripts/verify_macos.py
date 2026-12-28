@@ -10,14 +10,124 @@ import sys
 import tempfile
 import time
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from scripts.build_macos import disk_operation
 
 SYSTEM = "/usr/bin:/bin:/usr/sbin:/sbin"
 
 
 def run(*args, **kwargs):
     subprocess.run(args, check=True, timeout=180, **kwargs)
+
+
+def check_components(root, home, version):
+    """Only the fixture URL and the simulated GitHub response are substituted."""
+    from functools import partial
+    from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+    from unittest.mock import patch
+
+    from frametrace import __version__, downloads, updates
+    from frametrace.download_format import editing_copy, inspect_tracks
+    from frametrace.tools import Resolver, find_yt_dlp
+
+    exe, ff = find_yt_dlp(root), downloads.find_ffmpeg()
+    if __version__ != version or not exe or not ff or Path(exe).parent != root / "tools" or ff.parent != root / "tools":
+        raise RuntimeError("Unexpected build version or non-bundled media tools")
+    work = home / "media-check"
+    work.mkdir()
+    major, minor, patchlevel = updates.version_tuple(version)
+    newer = f"{major}.{minor}.{patchlevel + 1}"
+    base = f"https://github.com/{updates.REPOSITORY}/releases"
+    release = dict(tag_name=f"v{newer}", draft=False, prerelease=False, assets=[
+        dict(browser_download_url=f"{base}/download/v{newer}/FrameTrace-macOS-{newer}-{arch}.dmg")
+        for arch in ("arm64", "x86_64")])
+    with patch.object(updates, "latest_release", return_value=release):
+        info = updates.UpdateStore(work, work).perform({"action": "check"})
+    if not info.get("notify") or info.get("url") != f"{base}/tag/v{newer}" or info.get("platform"):
+        raise RuntimeError("Expected release page for split DMGs")
+    print("Simulated update to", newer, "uses the release page for both chip choices", flush=True)
+
+    manager = downloads.DownloadManager(work / "outputs", exe)
+
+    def download(url, mode):
+        manager.set_preferences("480p" if url.startswith("https:") else "best", mode)
+        task = manager.start(url)
+        deadline = time.monotonic() + 55
+        while time.monotonic() < deadline:
+            item = manager.get(task["id"])
+            if item["status"] in ("failed", "cancelled", "completed"):
+                break
+            time.sleep(.1)
+        else:
+            manager.cancel(task["id"])
+            raise TimeoutError("Download timed out")
+        if item["status"] != "completed" or len(item["files"]) != 1 or item["download_format"] != mode:
+            raise RuntimeError(f"Unexpected {mode} queue result")
+        file = manager.directory / item["files"][0]
+        run(ff, "-nostdin", "-v", "error", "-xerror", "-i", file, "-map", "0:v:0",
+            "-map", "0:a?", "-f", "null", "-", stderr=subprocess.DEVNULL)
+        return file
+
+    class Quiet(SimpleHTTPRequestHandler):
+        extensions_map = {".mkv": "video/x-matroska"}
+
+        def log_message(self, *args):
+            pass
+
+    fixtures = work / "samples"
+    fixtures.mkdir()
+    clip = fixtures / "clip.mkv"
+    src = ("-v", "error", "-f", "lavfi", "-i", "color=s=128x96:r=30000/1001:d=1")
+    run(ff, *src, "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo:d=1",
+        "-c:v", "mpeg4", "-c:a", "pcm_s16le", clip)
+    try:
+        with ThreadingHTTPServer(("127.0.0.1", 0), partial(Quiet, directory=str(fixtures))) as http:
+            thread = Thread(target=http.serve_forever, daemon=True)
+            thread.start()
+            url = f"http://127.0.0.1:{http.server_port}/clip.mkv"
+            try:
+                # Keep the public URL parser unchanged. Only this synthetic source is local.
+                with patch.object(downloads, "parse_video_url", return_value={"url": url, "source": "youtube"}):
+                    if download(url, "original").read_bytes() != clip.read_bytes():
+                        raise RuntimeError("Original streams changed")
+                    edited = inspect_tracks(download(url, "editing_mp4"), ff)
+                    if not edited.mp4 or edited.needs_encoding or len(edited.audio) != 1:
+                        raise RuntimeError("Expected H.264 + AAC")
+            finally:
+                http.shutdown()
+                thread.join(5)
+        # A generic HTTP stream needs both tracks. Test the silent remux directly.
+        def remux(args, output, phase):
+            if phase != "remuxing" or "-bsf:v" not in args:
+                raise RuntimeError("Expected setts time-base correction")
+            run(*args)
+
+        run(ff, *src, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-an", "-y", clip)
+        silent = editing_copy(clip, ff, remux)
+        result = subprocess.check_output([ff.with_name("ffprobe" + ff.suffix), "-v", "error",
+            "-count_frames", "-show_entries", "stream=avg_frame_rate,nb_read_frames,codec_name",
+            "-of", "json", silent], timeout=15)
+        tracks = json.loads(result)["streams"]
+        if (len(tracks) != 1 or tracks[0]["codec_name"] != "h264"
+                or tracks[0]["avg_frame_rate"] != "30000/1001" or tracks[0]["nb_read_frames"] != "30"):
+            raise RuntimeError("Silent MP4 or setts time-base correction failed")
+        print("Loopback yt-dlp queue passed: original and H.264/AAC. Silent 30000/1001 remux passed.", flush=True)
+
+        # Network access depends on the runner. Log only the stage, not URLs or extractor output.
+        stage = "discovery"
+        try:
+            url = "https://www.bilibili.com/video/BV1xZ4y1G7VC"
+            meta = Resolver(exe).discover(url, "bilibili")
+            if meta.get("status") != "resolved":
+                raise RuntimeError()
+            stage = "download"
+            tracks = inspect_tracks(download(url, "editing_mp4"), ff)
+            if not tracks.mp4 or tracks.needs_encoding:
+                raise RuntimeError()
+            print("Bilibili public black-frame clip: discovered, downloaded and decoded", tracks.size)
+        except Exception:
+            print("::warning::Bilibili public black-frame diagnostic unverified at " + stage)
+    finally:
+        manager.close()
 
 
 def check(app, home, version):
@@ -32,10 +142,9 @@ def check(app, home, version):
     run("/usr/bin/lipo", exe, "-verify_arch", platform.machine())
     run(exe, "--self-test", env=env, cwd=home)
     print("Copied app passed embedded CPython, yt-dlp/EJS, FFmpeg, FFprobe, Node and sidecar probes", flush=True)
-    media = home / "fixture.mp4"
-    run(tools / "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=s=128x96:d=1",
-        "-c:v", "mpeg4", media, env=env, cwd=home)
-    run(tools / "ffprobe", "-v", "error", "-show_entries", "stream=codec_name", media, env=env, cwd=home)
+    # Re-enter this verifier with the copied app's interpreter and modules, not the checkout.
+    run(root / "runtime/python/bin/python3.12", "-I", "-B", Path(__file__).resolve(),
+        "--components", root, home, version, env=env, cwd=home)
     state = home / "Library/Application Support/FrameTrace"
     marker = state / "data/.launcher-instance.json"
     proc = subprocess.Popen([exe], env=env, cwd=home)
@@ -79,6 +188,9 @@ def check(app, home, version):
 
 
 def verify(image, version):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from scripts.build_macos import disk_operation
+
     if sys.platform != "darwin":
         raise RuntimeError("macOS required")
     with tempfile.TemporaryDirectory() as temp:
@@ -98,4 +210,14 @@ def verify(image, version):
 
 
 if __name__ == "__main__":
-    verify(Path(sys.argv[1]).resolve(), sys.argv[2])
+    if sys.argv[1] == "--components":
+        root, home = Path(sys.argv[2]), Path(sys.argv[3])
+        sys.path.insert(0, str(root))
+        import certifi
+        from frametrace.mac_app import configure
+
+        os.environ["SSL_CERT_FILE"] = certifi.where()
+        configure(root)
+        check_components(root, home, sys.argv[4])
+    else:
+        verify(Path(sys.argv[1]).resolve(), sys.argv[2])

@@ -1,8 +1,9 @@
+import { englishMessage, localizedMessage, msg, plural, t, uiError, useLanguage } from './i18n';
 import { AnimatePresence } from 'motion/react';
 import { DropdownMenu } from 'radix-ui';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Check, ChevronDown, Download, ExternalLink, FileArchive, FileDown, FileText, Layers, LayoutGrid, List, LocateFixed, MoreHorizontal, NotebookText, Plus, Printer, SlidersHorizontal, Sparkles, Trash2 } from 'lucide-react';
-import { api, errorMessage, isAbort, safeExternalUrl } from '../api';
+import { api, isAbort, safeExternalUrl } from '../api';
 import Stack from '../vendor/react-bits/Stack/Stack';
 import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
@@ -16,8 +17,8 @@ import { exportReportFile } from './reportExport';
 import { interleaveChapterFigures } from './reportFigures';
 import { buildReportGroups, cleanModelName, computeVersionMap, matchesReportQuery, type VideoReportGroup, type ReportsViewMode } from './reportGrouping';
 import type {
-  Bookmark, Folder, Notify, ReaderEmphasis, ReaderFontSize,
-  ReportDetail, ReportExportFormat, ReportFocusTarget, ReportSummary, TranscriptDetail,
+  Bookmark, Folder, CleanNotify, ReaderEmphasis, ReaderFontSize,
+  ReportDetail, ReportExportFormat, ReportFocusTarget, ReportSummary, TranscriptDetail, UiMessage,
 } from '../types';
 
 const READER_SIZE_KEY = 'ft_reader_size';
@@ -77,26 +78,26 @@ function formatDuration(seconds?: number | null): string {
 
 function templateBadgeLabel(template?: string): string {
   switch (template) {
-    case 'tutorial': return '技术管线';
-    case 'interview': return '访谈观点';
-    case 'visual': return '视觉影像';
-    default: return '深度研究';
+    case 'tutorial': return t('技术管线', 'Technical workflow');
+    case 'interview': return t('访谈观点', 'Interview insights');
+    case 'visual': return t('视觉影像', 'Visual analysis');
+    default: return t('深度研究', 'Deep research');
   }
 }
 
 function reasoningEffortLabel(effort?: string | null, thinkingEnabled?: boolean): string | null {
   switch ((effort || '').trim().toLowerCase()) {
-    case 'off': return '关闭';
-    case 'low': return '轻量 (low)';
-    case 'medium': return '标准 (medium)';
-    case 'high': return '深度 (high)';
-    case 'xhigh': return '极致 (xhigh)';
-    default: return thinkingEnabled ? '已开启' : null;
+    case 'off': return t('关闭', 'Off');
+    case 'low': return t('轻量 (low)', 'Low');
+    case 'medium': return t('标准 (medium)', 'Medium');
+    case 'high': return t('深度 (high)', 'High');
+    case 'xhigh': return t('极致 (xhigh)', 'Extra high');
+    default: return thinkingEnabled ? t('已开启', 'On') : null;
   }
 }
 
 function formatTokenCount(n: number): string {
-  return n.toLocaleString('zh-CN');
+  return n.toLocaleString(t('zh-CN', 'en-US'));
 }
 
 function formatUsageSummary(usage?: Record<string, unknown> | null): string | null {
@@ -110,13 +111,13 @@ function formatUsageSummary(usage?: Record<string, unknown> | null): string | nu
   const total = num('total_tokens');
   const reasoning = num('reasoning_tokens');
   const parts: string[] = [];
-  if (total > 0) parts.push(`总计 ${formatTokenCount(total)}`);
-  if (prompt > 0) parts.push(`输入 ${formatTokenCount(prompt)}`);
-  if (completion > 0) parts.push(`输出 ${formatTokenCount(completion)}`);
+  if (total > 0) parts.push(t(`总计 ${formatTokenCount(total)}`, `Total ${formatTokenCount(total)}`));
+  if (prompt > 0) parts.push(t(`输入 ${formatTokenCount(prompt)}`, `Input ${formatTokenCount(prompt)}`));
+  if (completion > 0) parts.push(t(`输出 ${formatTokenCount(completion)}`, `Output ${formatTokenCount(completion)}`));
   if (reasoning > 0) {
-    const note = usage.reasoning_in_output === true ? '已计入输出'
-      : usage.reasoning_in_output === false ? '未计入输出' : '计入口径未注明';
-    parts.push(`思考 ${formatTokenCount(reasoning)}（${note}）`);
+    const note = usage.reasoning_in_output === true ? t('已计入输出', 'included in output')
+      : usage.reasoning_in_output === false ? t('未计入输出', 'excluded from output') : t('计入口径未注明', 'counting method unspecified');
+    parts.push(t(`思考 ${formatTokenCount(reasoning)}（${note}）`, `Reasoning ${formatTokenCount(reasoning)} (${note})`));
   }
   return parts.length > 0 ? parts.join(' · ') : null;
 }
@@ -133,43 +134,43 @@ function ReaderPrefsBar({
   onEmphasisChange: (next: ReaderEmphasis) => void;
 }) {
   const [compactOpen, setCompactOpen] = useState(false);
-  const sizeLabel = size === 'sm' ? '小' : size === 'lg' ? '大' : '中';
-  const emphasisLabel = emphasis === 'accent' ? '主题色' : '高亮白';
-  return <div className="clean-outline-prefs" role="group" aria-label="阅读排版选项">
+  const sizeLabel = size === 'sm' ? t('小', 'S') : size === 'lg' ? t('大', 'L') : t('中', 'M');
+  const emphasisLabel = emphasis === 'accent' ? t('主题色', 'Accent') : t('高亮白', 'White');
+  return <div className="clean-outline-prefs" role="group" aria-label={t('阅读排版选项', 'Reading preferences')}>
     <div className="hidden lg:flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
       <SlidersHorizontal aria-hidden="true" size={13} />
-      <span>阅读排版</span>
+      <span>{t('阅读排版', 'Reading')}</span>
     </div>
     <Button type="button" variant="outline" size="sm" className="clean-control justify-between rounded-lg lg:hidden"
       aria-expanded={compactOpen} onClick={() => setCompactOpen(open => !open)}>
-      <span className="flex items-center gap-1.5"><SlidersHorizontal aria-hidden="true" size={14} />阅读排版</span>
+      <span className="flex items-center gap-1.5"><SlidersHorizontal aria-hidden="true" size={14} />{t('阅读排版', 'Reading')}</span>
       <span className="text-xs text-muted-foreground">{sizeLabel} · {emphasisLabel}</span>
     </Button>
     <div className="clean-outline-prefs-body" data-open={compactOpen ? 'true' : undefined}>
       <div className="clean-reader-pref-row">
-        <span className="clean-reader-prefs-label">字号</span>
+        <span className="clean-reader-prefs-label">{t('字号', 'Text size')}</span>
         <SegmentedStrip
-          ariaLabel="正文字号"
+          ariaLabel={t('正文字号', 'Body text size')}
           fullWidth
           value={size}
           onValueChange={next => onSizeChange(next as ReaderFontSize)}
           items={[
-            { value: 'sm', label: '小' },
-            { value: 'md', label: '中' },
-            { value: 'lg', label: '大' },
+            { value: 'sm', label: t('小', 'S') },
+            { value: 'md', label: t('中', 'M') },
+            { value: 'lg', label: t('大', 'L') },
           ]}
         />
       </div>
       <div className="clean-reader-pref-row">
-        <span className="clean-reader-prefs-label">重点</span>
+        <span className="clean-reader-prefs-label">{t('重点', 'Emphasis')}</span>
         <SegmentedStrip
-          ariaLabel="重点强调颜色"
+          ariaLabel={t('重点强调颜色', 'Emphasis color')}
           fullWidth
           value={emphasis}
           onValueChange={next => onEmphasisChange(next as ReaderEmphasis)}
           items={[
-            { value: 'contrast', label: '高亮白' },
-            { value: 'accent', label: '主题色' },
+            { value: 'contrast', label: t('高亮白', 'White') },
+            { value: 'accent', label: t('主题色', 'Accent') },
           ]}
         />
       </div>
@@ -188,15 +189,15 @@ function ChapterFigureGroup({
   if (frames.length === 1) {
     const { kf, figureNo } = frames[0];
     return <figure>
-      <img src={kf.url} alt={`${title} 图 ${figureNo}（${timecode(Math.round(kf.timestamp_seconds))}）`} width={kf.width || 960} height={kf.height || 540} loading="lazy" className="h-auto w-full rounded-lg" />
-      <figcaption className="clean-figure-label"><strong>图 {figureNo}</strong><span>{timecode(Math.round(kf.timestamp_seconds))}</span></figcaption>
+      <img src={kf.url} alt={t(`${title} 图 ${figureNo}（${timecode(Math.round(kf.timestamp_seconds))}）`, `${title} · Fig. ${figureNo} (${timecode(Math.round(kf.timestamp_seconds))})`)} width={kf.width || 960} height={kf.height || 540} loading="lazy" className="h-auto w-full rounded-lg" />
+      <figcaption className="clean-figure-label"><strong>{t('图 ', 'Fig. ')}{figureNo}</strong><span>{timecode(Math.round(kf.timestamp_seconds))}</span></figcaption>
     </figure>;
   }
   return <figure>
     <div className="grid gap-3 sm:grid-cols-2">
       {frames.map(({ kf, figureNo }) => <div key={kf.id} className="grid gap-1">
-        <img src={kf.url} alt={`${title} 图 ${figureNo}（${timecode(Math.round(kf.timestamp_seconds))}）`} width={kf.width || 960} height={kf.height || 540} loading="lazy" className="h-auto w-full rounded-lg" />
-        <span className="clean-figure-label"><strong>图 {figureNo}</strong><span>{timecode(Math.round(kf.timestamp_seconds))}</span></span>
+        <img src={kf.url} alt={t(`${title} 图 ${figureNo}（${timecode(Math.round(kf.timestamp_seconds))}）`, `${title} · Fig. ${figureNo} (${timecode(Math.round(kf.timestamp_seconds))})`)} width={kf.width || 960} height={kf.height || 540} loading="lazy" className="h-auto w-full rounded-lg" />
+        <span className="clean-figure-label"><strong>{t('图 ', 'Fig. ')}{figureNo}</strong><span>{timecode(Math.round(kf.timestamp_seconds))}</span></span>
       </div>)}
     </div>
   </figure>;
@@ -215,7 +216,7 @@ function ReportCardCover({
   const [src, setSrc] = useState<string | null>(originalUrl);
   useEffect(() => { setSrc(originalUrl); }, [originalUrl]);
   if (!src) {
-    return <span className="flex h-full w-full items-center justify-center text-xs text-muted-foreground">暂无封面</span>;
+    return <span className="flex h-full w-full items-center justify-center text-xs text-muted-foreground">{t('暂无封面', 'No cover')}</span>;
   }
   return <img
     src={src}
@@ -253,6 +254,7 @@ function ReportDeckCard({
   onAnalyze?: (bookmark: Bookmark) => void;
   onDelete: (target: { id: number; title: string; fromReader: boolean }) => void;
 }) {
+  const language = useLanguage();
   const ordered = useMemo(() => {
     const idx = versions.findIndex(v => v.report.id === defaultReportId);
     if (idx <= 0) return versions;
@@ -274,13 +276,13 @@ function ReportDeckCard({
       <ReportCardCover bookmarkId={entry.report.bookmark_id} fallbackUrl={entry.report.cover_keyframe_url} title={entry.report.title} />
       <span className="clean-report-stack-pill">
         <Layers aria-hidden="true" size={12} />
-        <span>V{entry.version} / 共 {entry.total} 版</span>
+        <span>V{entry.version}{t(' / 共 ', ' of ')}{entry.total}{t(' 版', '')}</span>
       </span>
       <span className="clean-report-stack-model">{modelShort}</span>
-      <span className="clean-report-stack-hint">拖拽或点封面翻版</span>
+      <span className="clean-report-stack-hint">{t('拖拽或点封面翻版', 'Click or drag to switch')}</span>
       <time className="clean-timecode">{formatDuration(entry.report.facts?.duration_seconds)}</time>
     </div>;
-  }), [ordered]);
+  }), [ordered, language]);
 
   return <MediaCard
     aria-label={item.title}
@@ -303,7 +305,7 @@ function ReportDeckCard({
           sendToBackOnClick
           onChange={setTopIdx}
         />
-      </div> : <button type="button" className="clean-report-single-cover" onClick={() => onSelect(`r-${item.id}`)} aria-label={`阅读报告：${item.title}`}>
+      </div> : <button type="button" className="clean-report-single-cover" onClick={() => onSelect(`r-${item.id}`)} aria-label={t(`阅读报告：${item.title}`, `Read report · ${item.title}`)}>
         <ReportCardCover bookmarkId={item.bookmark_id} fallbackUrl={item.cover_keyframe_url} title={item.title} />
         {current.total > 1 && <span className="clean-report-thumb-tag">V{current.version}</span>}
         <time className="clean-timecode">{durationText}</time>
@@ -313,8 +315,8 @@ function ReportDeckCard({
       <div className="clean-meta">
         <Badge variant="outline">{templateBadgeLabel(item.template)}</Badge>
         <Badge variant="secondary">{cleanModel}</Badge>
-        {item.facts?.native_video_used && <Badge variant="outline">原生音视频</Badge>}
-        {hasWeb && <Badge variant="outline">联网检索</Badge>}
+        {item.facts?.native_video_used && <Badge variant="outline">{t('原生音视频', 'Native video')}</Badge>}
+        {hasWeb && <Badge variant="outline">{t('联网检索', 'Web search')}</Badge>}
         {folder && <span className="clean-report-folder-chip"><FolderIdentity folder={folder} /></span>}
       </div>
       <h2 className="clean-report-card-title">
@@ -322,17 +324,17 @@ function ReportDeckCard({
       </h2>
       <p className="m-0 line-clamp-2 text-xs leading-5 text-muted-foreground">{item.abstract}</p>
       <p className="m-0 truncate text-xs text-muted-foreground tabular-nums">
-        {item.bookmark_title} · {item.chapter_count} 章 · <time dateTime={item.created_at} title={formatLocalFullTime(item.created_at)}>{formatLocalShortTime(item.created_at)}</time>
+        {item.bookmark_title} · {item.chapter_count}{t(' 章 · ', item.chapter_count === 1 ? ' chapter · ' : ' chapters · ')}<time dateTime={item.created_at} title={formatLocalFullTime(item.created_at)}>{formatLocalShortTime(item.created_at)}</time>
       </p>
       <div className="clean-report-card-foot">
         <BeamHover inline={false} radius={8} className="min-w-0 flex-1"><Button size="xs" type="button" variant="outline" className="clean-report-ready-btn h-9 w-full rounded-lg font-medium" onClick={() => onSelect(`r-${item.id}`)}>
           <NotebookText className="size-3.5 shrink-0" />
-          <span className="truncate">{isStacked ? `阅读 V${current.version}` : '阅读报告'}</span>
+          <span className="truncate">{isStacked ? t(`阅读 V${current.version}`, `Read V${current.version}`) : t('阅读报告', 'Read report')}</span>
         </Button></BeamHover>
-        <div className="clean-report-card-tools" role="group" aria-label="报告快捷操作">
-          {linkedBookmark && onLocateBookmark && <BeamHover radius={8}><Button size="icon-sm" type="button" variant="outline" className="h-9 w-9 rounded-lg" aria-label={`定位原视频：${item.bookmark_title}`} title="在资料库定位原视频" onClick={() => onLocateBookmark(linkedBookmark.id)}><LocateFixed size={15} /></Button></BeamHover>}
-          {linkedBookmark && onAnalyze && <BeamHover radius={8}><Button size="icon-sm" type="button" variant="outline" className="h-9 w-9 rounded-lg" aria-label={`重新分析：${item.bookmark_title}`} title="换模型重新分析" onClick={() => onAnalyze(linkedBookmark)}><Sparkles size={15} /></Button></BeamHover>}
-          <Button size="icon-sm" type="button" variant="ghost" className="h-9 w-9 rounded-lg text-destructive" aria-label={`删除报告：${item.title}`} title="删除当前版本报告" onClick={() => onDelete({ id: item.id, title: item.title, fromReader: false })}><Trash2 size={15} /></Button>
+        <div className="clean-report-card-tools" role="group" aria-label={t('报告快捷操作', 'Report actions')}>
+          {linkedBookmark && onLocateBookmark && <BeamHover radius={8}><Button size="icon-sm" type="button" variant="outline" className="h-9 w-9 rounded-lg" aria-label={t(`定位原视频：${item.bookmark_title}`, `Locate video · ${item.bookmark_title}`)} title={t('在资料库定位原视频', 'Find video in Library')} onClick={() => onLocateBookmark(linkedBookmark.id)}><LocateFixed size={15} /></Button></BeamHover>}
+          {linkedBookmark && onAnalyze && <BeamHover radius={8}><Button size="icon-sm" type="button" variant="outline" className="h-9 w-9 rounded-lg" aria-label={t(`重新分析：${item.bookmark_title}`, `Analyze again · ${item.bookmark_title}`)} title={t('换模型重新分析', 'Analyze with another model')} onClick={() => onAnalyze(linkedBookmark)}><Sparkles size={15} /></Button></BeamHover>}
+          <Button size="icon-sm" type="button" variant="ghost" className="h-9 w-9 rounded-lg text-destructive" aria-label={t(`删除报告：${item.title}`, `Delete report · ${item.title}`)} title={t('删除当前版本报告', 'Delete this version')} onClick={() => onDelete({ id: item.id, title: item.title, fromReader: false })}><Trash2 size={15} /></Button>
         </div>
       </div>
     </div>
@@ -340,9 +342,9 @@ function ReportDeckCard({
 }
 
 function reportDeletionMessage(removed: boolean, versions: number) {
-  if (versions > 1) return <>仅删除这个版本，保留其余 <strong className="font-bold text-primary">{versions - 1} 份报告</strong>及其配图。</>;
-  if (!removed) return <>保留<strong className="font-bold text-primary">视频收藏和可复用的分析缓存</strong>。</>;
-  return <>视频已移出收藏。删除<strong className="text-destructive">最后一份报告</strong>后，将清理剩余分析数据。</>;
+  if (versions > 1) return <>{t('仅删除这个版本，保留其余 ', 'Only this version will be deleted. FrameTrace will keep the other ')}<strong className="font-bold text-primary">{versions - 1}{t(' 份报告', ` ${versions === 2 ? 'report' : 'reports'}`)}</strong>{t('及其配图。', ' and their images.')}</>;
+  if (!removed) return <>{t('保留', 'FrameTrace will keep the ')}<strong className="font-bold text-primary">{t('视频收藏和可复用的分析缓存', 'saved video and reusable analysis cache')}</strong>{t('。', '.')}</>;
+  return <>{t('视频已移出收藏。删除', 'This video has been removed from the library. Deleting the ')}<strong className="text-destructive">{t('最后一份报告', 'last report')}</strong>{t('后，将清理剩余分析数据。', ' also removes the remaining analysis data.')}</>;
 }
 
 export function matchTranscriptSegment(segments: TranscriptDetail['segments'], id?: number | null, start?: number | null) {
@@ -381,12 +383,13 @@ export function CleanReports({
   onLocateBookmark?: (bookmarkId: number) => void;
   onAdoptTag?: (bookmark: Bookmark, tag: string) => Promise<void>;
   onReportsChanged?: () => void;
-  notify?: Notify;
+  notify?: CleanNotify;
   revision?: number;
   focusTarget?: ReportFocusTarget | null;
   onConsumeFocus?: () => void;
   exportPdfSupported?: boolean;
 }) {
+  const language = useLanguage();
   const [query, setQuery] = useState('');
   const [folderFilter, setFolderFilter] = useState('all');
   const [templateFilter, setTemplateFilter] = useState('all');
@@ -397,7 +400,7 @@ export function CleanReports({
   const [active, setActive] = useState('');
   const [realReports, setRealReports] = useState<ReportSummary[]>([]);
   const [listLoading, setListLoading] = useState(true);
-  const [listError, setListError] = useState('');
+  const [listError, setListError] = useState<UiMessage>('');
   const [localRev, setLocalRev] = useState(0);
 
   const [readerSize, setReaderSize] = useState<ReaderFontSize>(loadReaderSize);
@@ -406,7 +409,7 @@ export function CleanReports({
   const realId = parseRealReportId(selected);
   const [realReport, setRealReport] = useState<ReportDetail | null>(null);
   const [realLoading, setRealLoading] = useState(false);
-  const [realError, setRealError] = useState('');
+  const [realError, setRealError] = useState<UiMessage>('');
   const [siblings, setSiblings] = useState<ReportSummary[]>([]);
   const [transcript, setTranscript] = useState<TranscriptDetail | null>(null);
   const [deletingTarget, setDeletingTarget] = useState<{ id: number; title: string; fromReader: boolean } | null>(null);
@@ -454,7 +457,7 @@ export function CleanReports({
         if (!controller.signal.aborted) setRealReports(result.reports);
       })
       .catch(reason => {
-        if (!controller.signal.aborted && !isAbort(reason)) setListError(errorMessage(reason));
+        if (!controller.signal.aborted && !isAbort(reason)) setListError(uiError(reason));
       })
       .finally(() => {
         if (!controller.signal.aborted) setListLoading(false);
@@ -514,7 +517,7 @@ export function CleanReports({
       .catch(reason => {
         if (!controller.signal.aborted && !isAbort(reason)) {
           setRealReport(null);
-          setRealError(errorMessage(reason));
+          setRealError(uiError(reason));
         }
       })
       .finally(() => {
@@ -542,8 +545,8 @@ export function CleanReports({
   const folderMap = useMemo(() => new Map(folders.map(item => [item.id, item])), [folders]);
   const modelOptions = useMemo(() => {
     const names = [...new Set(realReports.map(item => cleanModelName(item.model)).filter(Boolean))].sort((a, b) => a.localeCompare(b));
-    return [{ value: 'all', label: '全部模型' }, ...names.map(name => ({ value: name, label: name }))];
-  }, [realReports]);
+    return [{ value: 'all', label: t('全部模型', 'All models') }, ...names.map(name => ({ value: name, label: name }))];
+  }, [realReports, language]);
   const filteredByFacets = useMemo(() => realReports.filter(item => {
     if (templateFilter !== 'all' && (item.template || 'research') !== templateFilter) return false;
     if (modelFilter !== 'all' && cleanModelName(item.model) !== modelFilter) return false;
@@ -612,7 +615,7 @@ export function CleanReports({
       ]);
       if (reader.current !== page) return;
       if (images.some(image => !image.complete || !image.naturalWidth)
-          && !window.confirm('部分报告图片尚未加载。仍要继续打印吗？')) return;
+          && !window.confirm(t('部分报告图片尚未加载。仍要继续打印吗？', 'Some images are still loading. Print anyway?'))) return;
       window.print();
     } finally {
       window.clearTimeout(timer);
@@ -627,11 +630,11 @@ export function CleanReports({
     try {
       const result = await exportReportFile({ id: realReport.id, title: realReport.title }, format, true);
       if (result.saved) {
-        notify?.(`已导出：${result.filename}`, 'success');
+        notify?.(msg(`已导出：${result.filename}`, `Exported ${result.filename}`), 'success');
       }
     } catch (reason) {
       if (format === 'pdf') setPrintFallback(realReport.id);
-      notify?.(errorMessage(reason), 'error');
+      notify?.(uiError(reason), 'error');
     } finally {
       setExportingFormat(null);
     }
@@ -649,11 +652,11 @@ export function CleanReports({
       setDeletingTarget(null);
       setLocalRev(current => current + 1);
       onReportsChanged?.();
-      if (warnings.length) notify?.(warnings.join(' '), 'error');
-      else notify?.('已删除该份分析报告。', 'success');
+      if (warnings.length) notify?.(msg(warnings.join(' '), warnings.map(line => englishMessage(line)).join(' ')), 'error');
+      else notify?.(msg('已删除该份分析报告。', 'Report deleted.'), 'success');
       if (target.fromReader) onSelect(null);
     } catch (reason) {
-      notify?.(errorMessage(reason), 'error');
+      notify?.(uiError(reason), 'error');
     } finally {
       setDeleting(false);
     }
@@ -663,22 +666,22 @@ export function CleanReports({
     ?? (realReport?.id === deletingTarget.id ? realReport : null));
   const deletingVersions = deletingReport && (listVersions.get(deletingReport.id)?.total
     ?? siblings.filter(item => item.bookmark_id === deletingReport.bookmark_id).length);
-  const deleteDialog = <AnimatePresence initial={false}>{deletingTarget && <CleanDialog title="删除分析报告" compact busy={deleting} onClose={() => setDeletingTarget(null)}>
-    <p className="m-0 text-sm text-muted-foreground">确定删除「<strong className="font-bold text-primary">{deletingTarget.title}</strong>」吗？<br />
+  const deleteDialog = <AnimatePresence initial={false}>{deletingTarget && <CleanDialog title={t('删除分析报告', 'Delete report')} compact busy={deleting} onClose={() => setDeletingTarget(null)}>
+    <p className="m-0 text-sm text-muted-foreground">{t('确定删除「', 'Delete “')}<strong className="font-bold text-primary">{deletingTarget.title}</strong>{t('」吗？', '”?')}<br />
       {deletingReport && reportDeletionMessage(deletingReport.bookmark_removed ?? !bookmarkMap.has(deletingReport.bookmark_id), deletingVersions ?? 0)}
-      <br />不会删除本地视频文件。</p>
+      <br />{t('不会删除本地视频文件。', 'Local video files will be kept.')}</p>
     <footer className="clean-dialog-actions flex flex-wrap items-center justify-end gap-3 border-t border-border pt-4">
-      <Button className="clean-control rounded-lg" type="button" variant="outline" disabled={deleting} onClick={() => setDeletingTarget(null)}>取消</Button>
-      <Button className="clean-danger-btn rounded-lg px-4" type="button" variant="destructive" disabled={deleting} onClick={() => void handleConfirmDelete()}>确认删除</Button>
+      <Button className="clean-control rounded-lg" type="button" variant="outline" disabled={deleting} onClick={() => setDeletingTarget(null)}>{t('取消', 'Cancel')}</Button>
+      <Button className="clean-danger-btn rounded-lg px-4" type="button" variant="destructive" disabled={deleting} onClick={() => void handleConfirmDelete()}>{t('确认删除', 'Delete')}</Button>
     </footer>
   </CleanDialog>}</AnimatePresence>;
 
   if (realId !== null) {
     if (realLoading && !realReport) {
-      return <section className="clean-page"><header className="clean-heading"><h1>正在加载分析报告…</h1></header><p role="status" className="text-sm text-muted-foreground">正在读取章节与真实关键帧。</p></section>;
+      return <section className="clean-page"><header className="clean-heading"><h1>{t('正在加载分析报告…', 'Loading report…')}</h1></header><p role="status" className="text-sm text-muted-foreground">{t('正在读取章节与真实关键帧。', 'Loading chapters and keyframes.')}</p></section>;
     }
     if (realError || !realReport) {
-      return <section className="clean-page"><header className="clean-heading"><h1>报告不存在或无法读取</h1></header>{realError && <p role="alert" className="text-sm text-destructive">{realError}</p>}<Button className="clean-control w-fit rounded-lg" type="button" variant="outline" onClick={() => onSelect(null)}>返回报告列表</Button></section>;
+      return <section className="clean-page"><header className="clean-heading"><h1>{t('报告不存在或无法读取', 'Report missing or unreadable')}</h1></header>{realError && <p role="alert" className="text-sm text-destructive">{localizedMessage(realError)}</p>}<Button className="clean-control w-fit rounded-lg" type="button" variant="outline" onClick={() => onSelect(null)}>{t('返回报告列表', 'Back to reports')}</Button></section>;
     }
     const linkedBookmark = bookmarks.find(bookmark => bookmark.id === realReport.bookmark_id);
     const facts = realReport.facts;
@@ -705,44 +708,44 @@ export function CleanReports({
     const webSearchUsed = Boolean(facts?.web_search_engine || validWebSources.length > 0);
     const switchingVersion = realLoading && realReport.id !== realId;
 
-    return <article ref={reader} key={realReport.id} className="clean-page" aria-label="报告阅读器">
+    return <article ref={reader} key={realReport.id} className="clean-page" aria-label={t('报告阅读器', 'Report reader')}>
       <div className="clean-reader-grid">
         <div className="clean-reader-tools">
-          <BeamHover radius={8}><Button className="clean-control rounded-lg px-3.5" type="button" variant="outline" onClick={() => onSelect(null)}><ArrowLeft size={15} />返回报告列表</Button></BeamHover>
+          <BeamHover radius={8}><Button className="clean-control rounded-lg px-3.5" type="button" variant="outline" onClick={() => onSelect(null)}><ArrowLeft size={15} />{t('返回报告列表', 'Back to reports')}</Button></BeamHover>
           <div className="clean-reader-tools-right">
             {(printFallback === realReport.id || !exportPdfSupported) && <Button type="button" variant="outline" disabled={printing}
-              onClick={() => void printReport()}><Printer size={14} />{printing ? '正在准备图片…' : '浏览器打印'}</Button>}
-            {linkedBookmark && onAnalyze && <HaloButton type="button" onClick={() => onAnalyze(linkedBookmark)}><span className="flex items-center gap-1.5"><Sparkles aria-hidden="true" size={15} />换模型再解读</span></HaloButton>}
+              onClick={() => void printReport()}><Printer size={14} />{printing ? t('正在准备图片…', 'Preparing images…') : t('浏览器打印', 'Print')}</Button>}
+            {linkedBookmark && onAnalyze && <HaloButton type="button" onClick={() => onAnalyze(linkedBookmark)}><span className="flex items-center gap-1.5"><Sparkles aria-hidden="true" size={15} />{t('换模型再解读', 'Analyze again')}</span></HaloButton>}
             <BeamHover radius={8}><DropdownMenu.Root modal={false}>
               <DropdownMenu.Trigger asChild>
                 <Button className="clean-control rounded-lg px-3.5" type="button" variant="outline" disabled={exportingFormat !== null} aria-busy={exportingFormat !== null || undefined}>
                   <Download size={15} />
-                  <span>{exportingFormat === 'pdf' ? '正在生成 PDF…' : exportingFormat ? '正在导出…' : '导出报告'}</span>
+                  <span>{exportingFormat === 'pdf' ? t('正在生成 PDF…', 'Creating PDF…') : exportingFormat ? t('正在导出…', 'Exporting…') : t('导出报告', 'Export report')}</span>
                   <ChevronDown aria-hidden="true" size={13} />
                 </Button>
               </DropdownMenu.Trigger>
               <DropdownMenu.Portal>
-                <DropdownMenu.Content asChild side="bottom" align="end" sideOffset={6} collisionPadding={12} aria-label="导出报告格式">
+                <DropdownMenu.Content asChild side="bottom" align="end" sideOffset={6} collisionPadding={12} aria-label={t('导出报告格式', 'Export format')}>
                   <Card className="clean-action-menu z-50 min-w-56 gap-1 border-border p-1">
                     <DropdownMenu.Item asChild onSelect={() => void handleExportReport('md_zip')}>
                       <Button type="button" variant="ghost" size="sm" className="clean-menu-item w-full justify-start rounded-md">
-                        <FileArchive size={14} />导出 Markdown 图文包 (.zip)
+                        <FileArchive size={14} />{t('导出 Markdown 图文包 (.zip)', 'Markdown with images (.zip)')}
                       </Button>
                     </DropdownMenu.Item>
                     <DropdownMenu.Item asChild onSelect={() => void handleExportReport('md')}>
                       <Button type="button" variant="ghost" size="sm" className="clean-menu-item w-full justify-start rounded-md">
-                        <FileText size={14} />导出纯 Markdown (.md)
+                        <FileText size={14} />{t('导出纯 Markdown (.md)', 'Markdown only (.md)')}
                       </Button>
                     </DropdownMenu.Item>
                     <DropdownMenu.Item asChild disabled={!exportPdfSupported} onSelect={() => void handleExportReport('pdf')}>
-                      <Button type="button" variant="ghost" size="sm" disabled={!exportPdfSupported} title={exportPdfSupported ? '离线生成排版一致的 PDF 文件' : '未检测到本机 Edge/Chrome，请使用浏览器打印'} className="clean-menu-item w-full justify-start rounded-md">
-                        <FileDown size={14} />导出 PDF 文件 (.pdf)
+                      <Button type="button" variant="ghost" size="sm" disabled={!exportPdfSupported} title={exportPdfSupported ? t('离线生成排版一致的 PDF 文件', 'Create a PDF offline with the same layout') : t('未检测到本机 Edge/Chrome，请使用浏览器打印', 'Edge or Chrome was not detected. Use Print instead.')} className="clean-menu-item w-full justify-start rounded-md">
+                        <FileDown size={14} />{t('导出 PDF 文件 (.pdf)', 'PDF (.pdf)')}
                       </Button>
                     </DropdownMenu.Item>
                     <Separator className="my-1" />
                     <DropdownMenu.Item asChild disabled={printing} onSelect={() => void printReport()}>
                       <Button type="button" variant="ghost" size="sm" className="clean-menu-item w-full justify-start rounded-md">
-                        <Printer size={14} />浏览器打印
+                        <Printer size={14} />{t('浏览器打印', 'Print')}
                       </Button>
                     </DropdownMenu.Item>
                   </Card>
@@ -751,22 +754,22 @@ export function CleanReports({
             </DropdownMenu.Root></BeamHover>
             <BeamHover radius={8}><DropdownMenu.Root modal={false}>
               <DropdownMenu.Trigger asChild>
-                <Button className="clean-control rounded-lg px-3" type="button" variant="outline" aria-label="更多报告操作" title="更多操作"><MoreHorizontal size={16} />更多</Button>
+                <Button className="clean-control rounded-lg px-3" type="button" variant="outline" aria-label={t('更多报告操作', 'More report actions')} title={t('更多操作', 'More actions')}><MoreHorizontal size={16} />{t('更多', 'More')}</Button>
               </DropdownMenu.Trigger>
               <DropdownMenu.Portal>
-                <DropdownMenu.Content asChild side="bottom" align="end" sideOffset={6} collisionPadding={12} aria-label="更多报告操作">
+                <DropdownMenu.Content asChild side="bottom" align="end" sideOffset={6} collisionPadding={12} aria-label={t('更多报告操作', 'More report actions')}>
                   <Card className="clean-action-menu z-50 min-w-44 gap-1 border-border p-1">
                     {linkedBookmark && onLocateBookmark && <DropdownMenu.Item asChild onSelect={() => onLocateBookmark(linkedBookmark.id)}>
-                      <Button type="button" variant="ghost" size="sm" className="clean-menu-item w-full justify-start rounded-md"><LocateFixed size={14} />定位原视频</Button>
+                      <Button type="button" variant="ghost" size="sm" className="clean-menu-item w-full justify-start rounded-md"><LocateFixed size={14} />{t('定位原视频', 'Find video in Library')}</Button>
                     </DropdownMenu.Item>}
                     {externalUrl && <DropdownMenu.Item asChild>
                       <Button asChild variant="ghost" size="sm" className="clean-menu-item w-full justify-start rounded-md">
-                        <a data-ft-original href={externalUrl} target="_blank" rel="noopener noreferrer" title={`在原站打开：${realReport.bookmark_title}`}><ExternalLink size={14} />原站打开</a>
+                        <a data-ft-original href={externalUrl} target="_blank" rel="noopener noreferrer" title={t(`在原站打开：${realReport.bookmark_title}`, `Open original · ${realReport.bookmark_title}`)}><ExternalLink size={14} />{t('原站打开', 'Open original')}</a>
                       </Button>
                     </DropdownMenu.Item>}
                     {(linkedBookmark && onLocateBookmark || externalUrl) && <Separator className="my-1" />}
                     <DropdownMenu.Item asChild onSelect={() => setDeletingTarget({ id: realReport.id, title: realReport.title, fromReader: true })}>
-                      <Button type="button" variant="ghost" size="sm" className="clean-menu-danger w-full justify-start rounded-md"><Trash2 size={14} />删除该份报告</Button>
+                      <Button type="button" variant="ghost" size="sm" className="clean-menu-danger w-full justify-start rounded-md"><Trash2 size={14} />{t('删除该份报告', 'Delete report')}</Button>
                     </DropdownMenu.Item>
                   </Card>
                 </DropdownMenu.Content>
@@ -777,17 +780,17 @@ export function CleanReports({
         <header className="clean-heading clean-report-intro">
           <h1>{realReport.title}</h1>
           <div className="clean-meta">
-            <Badge variant="outline" className="clean-badge-ai">AI 解读</Badge>
+            <Badge variant="outline" className="clean-badge-ai">{t('AI 解读', 'AI analysis')}</Badge>
             {currentVersion && siblings.length <= 1 && currentVersion.total > 1 && <Badge variant="secondary">V{currentVersion.version}</Badge>}
             <Badge variant="outline">{templateBadgeLabel(realReport.template)}</Badge>
             <Badge variant="secondary">{realReport.provider_name} · {cleanModel}</Badge>
-            {facts?.native_video_used && <Badge variant="outline">原生音视频</Badge>}
-            {webSearchUsed && <Badge variant="outline">联网检索</Badge>}
-            {realReport.pipeline_mode === 'two_stage' && cleanVisionModel && <Badge variant="outline">视觉眼：{cleanVisionModel}</Badge>}
-            {realReport.pipeline_mode === 'text_only' && <Badge variant="outline">纯文本模式</Badge>}
-            <span>{realReport.category || '影像研究'} · <time dateTime={realReport.created_at} title={formatLocalFullTime(realReport.created_at)}>{formatLocalShortTime(realReport.created_at)}</time></span>
+            {facts?.native_video_used && <Badge variant="outline">{t('原生音视频', 'Native video')}</Badge>}
+            {webSearchUsed && <Badge variant="outline">{t('联网检索', 'Web search')}</Badge>}
+            {realReport.pipeline_mode === 'two_stage' && cleanVisionModel && <Badge variant="outline">{t('视觉眼：', 'Vision model · ')}{cleanVisionModel}</Badge>}
+            {realReport.pipeline_mode === 'text_only' && <Badge variant="outline">{t('纯文本模式', 'Text only')}</Badge>}
+            <span>{realReport.category || t('影像研究', 'Video research')} · <time dateTime={realReport.created_at} title={formatLocalFullTime(realReport.created_at)}>{formatLocalShortTime(realReport.created_at)}</time></span>
           </div>
-          {orderedSiblings.length > 1 && <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="报告版本切换" aria-busy={switchingVersion || undefined}>
+          {orderedSiblings.length > 1 && <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={t('报告版本切换', 'Switch report version')} aria-busy={switchingVersion || undefined}>
             {orderedSiblings.map(item => {
               const isCurrent = item.id === realReport.id;
               const ver = siblingVersions.get(item.id)?.version ?? item.id;
@@ -806,37 +809,37 @@ export function CleanReports({
                 <span>V{ver}</span>
               </Button></BeamHover>;
             })}
-            {switchingVersion && <span role="status" className="text-xs text-muted-foreground">切换中…</span>}
+            {switchingVersion && <span role="status" className="text-xs text-muted-foreground">{t('切换中…', 'Switching…')}</span>}
           </div>}
           <p className="break-words text-sm text-muted-foreground">{[realReport.bookmark_source, realReport.bookmark_author, realReport.bookmark_title].filter(Boolean).join(' · ')}</p>
           <p>{realReport.abstract}</p>
-          <details className="clean-report-facts" aria-label="视频技术参数">
+          <details className="clean-report-facts" aria-label={t('视频技术参数', 'Video specifications')}>
             <summary>
-              <span>视频参数：{formatDuration(facts?.duration_seconds)}</span>
+              <span>{t('视频参数：', 'Video · ')}{formatDuration(facts?.duration_seconds)}</span>
               {facts?.width && facts?.height && <span>· {facts.width}×{facts.height}</span>}
-              {facts?.shot_count > 0 && <span>· {facts.shot_count} 镜头</span>}
-              {facts?.transcript_segment_count ? <span>· {facts.transcript_segment_count} 段转录</span> : null}
-              <span className="ml-auto text-xs"><span className="clean-facts-expand">展开详情</span><span className="clean-facts-collapse">收起详情</span></span>
+              {facts?.shot_count > 0 && <span>· {facts.shot_count}{t(' 镜头', ` ${plural(facts.shot_count, 'shot')}`)}</span>}
+              {facts?.transcript_segment_count ? <span>· {facts.transcript_segment_count}{t(' 段转录', ` transcript ${plural(facts.transcript_segment_count, 'segment')}`)}</span> : null}
+              <span className="ml-auto text-xs"><span className="clean-facts-expand">{t('展开详情', 'Show details')}</span><span className="clean-facts-collapse">{t('收起详情', 'Hide details')}</span></span>
             </summary>
             <div className="flex flex-wrap gap-x-4 gap-y-1 pt-1 tabular-nums">
-              <span>时长：{formatDuration(facts?.duration_seconds)}</span>
-              {facts?.width && facts?.height && <span>画面：{facts.width}×{facts.height}{facts.aspect_ratio ? ` (${facts.aspect_ratio})` : ''}</span>}
-              {facts?.fps && <span>帧率：{Number(facts.fps).toFixed(2)} fps</span>}
-              {facts?.shot_count > 0 && <span>镜头 / 关键帧：{facts.shot_count} 镜头 / {facts.frame_count} 帧</span>}
-              {facts?.pacing && <span>节奏：平均 {facts.pacing.avg_shot_seconds.toFixed(1)}s · 约 {facts.pacing.cuts_per_minute} 切/分</span>}
-              {facts?.transcript_segment_count ? <span>转录：{facts.transcript_language || '自动'} · {facts.transcript_segment_count} 段</span> : null}
-              {facts?.native_video_used ? <span>画面输入：原生音视频流</span> : (facts?.model_options?.vision_mode_requested === 'native_video' ? <span>画面输入：关键帧序列（已从原生视频流回退）</span> : null)}
-              {effortText && <span>思考深度：{effortText}</span>}
-              {usageSummary && <span>用量：{usageSummary}</span>}
-              {facts?.timings && (facts.timings.preprocess_seconds != null || facts.timings.transcribe_stage_seconds != null || facts.timings.total_before_analyze_seconds != null) && <span>耗时：{[
-                facts.timings.preprocess_seconds != null ? `切镜 ${facts.timings.preprocess_seconds}s` : '',
-                facts.timings.transcribe_stage_seconds != null ? `转录 ${facts.timings.transcribe_stage_seconds}s${facts.timings.transcribe_device === 'cpu' ? ' (CPU)' : facts.timings.transcribe_device === 'cuda' ? ' (GPU)' : ''}` : '',
-                facts.timings.model_download_seconds ? `下载模型 ${facts.timings.model_download_seconds}s` : '',
+              <span>{t('时长：', 'Duration · ')}{formatDuration(facts?.duration_seconds)}</span>
+              {facts?.width && facts?.height && <span>{t('画面：', 'Resolution · ')}{facts.width}×{facts.height}{facts.aspect_ratio ? ` (${facts.aspect_ratio})` : ''}</span>}
+              {facts?.fps && <span>{t('帧率：', 'Frame rate · ')}{Number(facts.fps).toFixed(2)} fps</span>}
+              {facts?.shot_count > 0 && <span>{t('镜头 / 关键帧：', 'Shots / keyframes · ')}{facts.shot_count}{t(' 镜头 / ', ` ${plural(facts.shot_count, 'shot')} / `)}{facts.frame_count}{t(' 帧', ` ${plural(facts.frame_count, 'frame')}`)}</span>}
+              {facts?.pacing && <span>{t('节奏：平均 ', 'Average shot length · ')}{facts.pacing.avg_shot_seconds.toFixed(1)}{t('s · 约 ', 's · ≈ ')}{facts.pacing.cuts_per_minute}{t(' 切/分', ' cuts/min')}</span>}
+              {facts?.transcript_segment_count ? <span>{t('转录：', 'Transcript · ')}{facts.transcript_language || t('自动', 'Auto')} · {facts.transcript_segment_count}{t(' 段', ` ${plural(facts.transcript_segment_count, 'segment')}`)}</span> : null}
+              {facts?.native_video_used ? <span>{t('画面输入：原生音视频流', 'Visual input · Native audio and video')}</span> : (facts?.model_options?.vision_mode_requested === 'native_video' ? <span>{t('画面输入：关键帧序列（已从原生视频流回退）', 'Visual input · Keyframes (native video fallback)')}</span> : null)}
+              {effortText && <span>{t('思考深度：', 'Reasoning · ')}{effortText}</span>}
+              {usageSummary && <span>{t('用量：', 'Tokens · ')}{usageSummary}</span>}
+              {facts?.timings && (facts.timings.preprocess_seconds != null || facts.timings.transcribe_stage_seconds != null || facts.timings.total_before_analyze_seconds != null) && <span>{t('耗时：', 'Time · ')}{[
+                facts.timings.preprocess_seconds != null ? t(`切镜 ${facts.timings.preprocess_seconds}s`, `Shot detection ${facts.timings.preprocess_seconds}s`) : '',
+                facts.timings.transcribe_stage_seconds != null ? t(`转录 ${facts.timings.transcribe_stage_seconds}s${facts.timings.transcribe_device === 'cpu' ? ' (CPU)' : facts.timings.transcribe_device === 'cuda' ? ' (GPU)' : ''}`, `Transcription ${facts.timings.transcribe_stage_seconds}s${facts.timings.transcribe_device === 'cpu' ? ' (CPU)' : facts.timings.transcribe_device === 'cuda' ? ' (GPU)' : ''}`) : '',
+                facts.timings.model_download_seconds ? t(`下载模型 ${facts.timings.model_download_seconds}s`, `Model download ${facts.timings.model_download_seconds}s`) : '',
               ].filter(Boolean).join(' · ')}</span>}
             </div>
           </details>
-          {realReport.suggested_tags.length > 0 && <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground" role="group" aria-label="AI 建议标签">
-            <span>AI 建议标签：</span>
+          {realReport.suggested_tags.length > 0 && <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground" role="group" aria-label={t('AI 建议标签', 'Suggested tags')}>
+            <span>{t('AI 建议标签：', 'Suggested tags ')}</span>
             {realReport.suggested_tags.map(tag => {
               const adopted = Boolean(linkedBookmark?.tags?.includes(tag));
               if (!linkedBookmark || !onAdoptTag) {
@@ -850,7 +853,7 @@ export function CleanReports({
                 className="clean-hit-expand h-7 rounded-md px-2.5 text-xs"
                 aria-pressed={adopted}
                 disabled={adopted || adoptingTag === tag}
-                title={adopted ? '已加入原视频标签' : `点击将「${tag}」加入原视频标签`}
+                title={adopted ? t('已加入原视频标签', 'Already added to this video') : t(`点击将「${tag}」加入原视频标签`, `Add “${tag}” to the video`)}
                 onClick={async () => {
                   setAdoptingTag(tag);
                   try { await onAdoptTag(linkedBookmark, tag); } finally { setAdoptingTag(null); }
@@ -862,9 +865,9 @@ export function CleanReports({
             })}
           </div>}
         </header>
-        <nav aria-label="报告章节" className="clean-outline">
+        <nav aria-label={t('报告章节', 'Report chapters')} className="clean-outline">
           <ReaderPrefsBar size={readerSize} emphasis={readerEmphasis} onSizeChange={updateReaderSize} onEmphasisChange={updateReaderEmphasis} />
-          <h2>章节目录</h2>
+          <h2>{t('章节目录', 'Contents')}</h2>
           <ol>{realReport.chapters.map(chapter => <li key={chapter.id}>
             <Button className="box-border h-auto w-full min-w-0 justify-start rounded-md px-2 py-2 text-left whitespace-normal" variant={active === chapter.id ? 'secondary' : 'ghost'} aria-current={active === chapter.id ? 'location' : undefined}
               onClick={() => {
@@ -877,10 +880,10 @@ export function CleanReports({
         </nav>
         <div className="clean-paper" data-reader-size={readerSize} data-reader-emphasis={readerEmphasis}>
           {(realReport.question || realReport.prompt_focus) && <header>
-            {realReport.question && <><h2>研究问题</h2><CleanMarkdown content={realReport.question} /></>}
-            {realReport.prompt_focus && <p className="text-sm text-muted-foreground">指定分析焦点：{realReport.prompt_focus}</p>}
+            {realReport.question && <><h2>{t('研究问题', 'Research question')}</h2><CleanMarkdown content={realReport.question} /></>}
+            {realReport.prompt_focus && <p className="text-sm text-muted-foreground">{t('指定分析焦点：', 'Analysis focus · ')}{realReport.prompt_focus}</p>}
           </header>}
-          {realReport.highlights && <section className="clean-chapter-text" aria-label="核心速览">
+          {realReport.highlights && <section className="clean-chapter-text" aria-label={t('核心速览', 'Highlights')}>
             <h2>{realReport.highlights.heading}</h2>
             {realReport.highlights.core_thesis && <blockquote><CleanMarkdown content={realReport.highlights.core_thesis} /></blockquote>}
             {realReport.highlights.items.length > 0 && <dl className="grid gap-3 pt-2">
@@ -892,9 +895,9 @@ export function CleanReports({
           </section>}
           {chaptersWithFigures.map(({ chapter, frames }) => {
             const hasFreeformBody = Boolean(chapter.body && chapter.body.trim());
-            const obsLabel = realReport.section_labels?.observation || '观察';
-            const methodLabel = realReport.section_labels?.method || '方法';
-            const takeLabel = realReport.section_labels?.takeaway || '启发';
+            const obsLabel = realReport.section_labels?.observation || t('观察', 'Observation');
+            const methodLabel = realReport.section_labels?.method || t('方法', 'Method');
+            const takeLabel = realReport.section_labels?.takeaway || t('启发', 'Takeaway');
             const segments = hasFreeformBody ? interleaveChapterFigures(chapter.body!, frames) : [];
             return <section key={chapter.id} tabIndex={-1} data-chapter={chapter.id}
               className={highlightedChapterId === chapter.id ? 'clean-chapter-highlighted' : undefined}
@@ -917,9 +920,9 @@ export function CleanReports({
                 </>}
             </section>;
           })}
-          {validWebSources.length > 0 && <section className="clean-chapter-text" aria-label="联网检索参考来源">
+          {validWebSources.length > 0 && <section className="clean-chapter-text" aria-label={t('联网检索参考来源', 'Web sources')}>
             <details className="grid gap-2">
-              <summary className="cursor-pointer font-medium">查看联网检索参考来源（{validWebSources.length} 条外部网页）</summary>
+              <summary className="cursor-pointer font-medium">{t('查看联网检索参考来源（', 'Web sources (')}{validWebSources.length}{t(' 条外部网页）', ')')}</summary>
               <ul className="grid gap-1.5 pt-2 text-sm text-muted-foreground">
                 {validWebSources.map((src, idx) => <li key={`${src.url}-${idx}`}>
                   <a href={src.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1.5 break-all">
@@ -932,7 +935,7 @@ export function CleanReports({
           </section>}
           {transcript && transcript.segments.length > 0 && <section className="clean-chapter-text">
             <details ref={transcriptDetailsRef} open={transcriptOpen} onToggle={event => setTranscriptOpen(event.currentTarget.open)} className="grid gap-2">
-              <summary className="cursor-pointer font-medium">查看语音 / 歌词转录全文（{transcript.segments.length} 段 · {transcript.language || '自动'} · {transcript.model}）</summary>
+              <summary className="cursor-pointer font-medium">{t('查看语音 / 歌词转录全文（', 'Full speech / lyrics transcript (')}{transcript.segments.length}{t(' 段 · ', ` ${plural(transcript.segments.length, 'segment')} · `)}{transcript.language || t('自动', 'Auto')} · {transcript.model}{t('）', ')')}</summary>
               <ol className="clean-transcript-list grid gap-2 pt-2 text-sm text-muted-foreground">
                 {transcript.segments.map((seg, idx) => {
                   const segKey = String(seg.id ?? idx);
@@ -952,60 +955,60 @@ export function CleanReports({
     </article>;
   }
 
-  if (selected) return <section className="clean-page"><header className="clean-heading"><h1>报告不存在</h1></header><Button className="clean-control w-fit rounded-lg" variant="outline" onClick={() => onSelect(null)}>返回报告列表</Button></section>;
+  if (selected) return <section className="clean-page"><header className="clean-heading"><h1>{t('报告不存在', 'Report not found')}</h1></header><Button className="clean-control w-fit rounded-lg" variant="outline" onClick={() => onSelect(null)}>{t('返回报告列表', 'Back to reports')}</Button></section>;
 
   const q = query.trim().toLowerCase();
   const hasFacetFilter = folderFilter !== 'all' || templateFilter !== 'all' || modelFilter !== 'all';
   const matchedReal = filteredByFacets.filter(item => matchesReportQuery(item, query) || Boolean(serverMatchedIds?.has(item.id)));
   const totalVisible = viewMode === 'grouped' ? reportGroups.length : matchedReal.length;
   const statusSummary = listLoading
-    ? '读取中…'
+    ? t('读取中…', 'Loading…')
     : viewMode === 'grouped'
-      ? `${reportGroups.length} 条原片 · ${matchedReal.length} 份报告`
-      : `${matchedReal.length} 份 AI 报告`;
+      ? t(`${reportGroups.length} 条原片 · ${matchedReal.length} 份报告`, `${reportGroups.length} ${reportGroups.length === 1 ? 'video' : 'videos'} · ${matchedReal.length} ${matchedReal.length === 1 ? 'report' : 'reports'}`)
+      : t(`${matchedReal.length} 份 AI 报告`, `${matchedReal.length} AI ${matchedReal.length === 1 ? 'report' : 'reports'}`);
 
   return <section className="clean-page clean-reports-page">
     <header className="clean-heading">
-      <h1>报告</h1>
-      <p>{realReports.length > 0 ? '同视频多版本以 3D 卡片堆叠呈现，拖拽或点击封面即可翻看版本，支持按收藏夹、模板与模型筛选。' : '在「设置」填写 AI API 后，可于「资料库」点击任意已下载视频的「分析 / 报告」生成图文报告。'}</p>
+      <h1>{t('报告', 'Reports')}</h1>
+      <p>{realReports.length > 0 ? t('同视频多版本以 3D 卡片堆叠呈现，拖拽或点击封面即可翻看版本，支持按收藏夹、模板与模型筛选。', 'Drag or click a cover to browse report versions for the same video. Filter by folder, template or model.') : t('在「设置」填写 AI API 后，可于「资料库」点击任意已下载视频的「分析 / 报告」生成图文报告。', 'Configure an AI provider in Settings, then select Analysis on a downloaded video in Library to create an illustrated report.')}</p>
     </header>
-    {listError && <p role="alert" className="text-sm text-destructive">{listError}</p>}
+    {listError && <p role="alert" className="text-sm text-destructive">{localizedMessage(listError)}</p>}
     <div className="clean-tool-panel">
       <div className="clean-report-toolbar">
-        <SearchField shellClassName="min-w-0 flex-1 max-w-xl" aria-label="搜索报告" placeholder="搜索标题、正文、模型、原片或摘要" value={query} onChange={event => setQuery(event.target.value)} onClear={() => setQuery('')} />
+        <SearchField shellClassName="min-w-0 grow basis-64 max-w-xl" aria-label={t('搜索报告', 'Search reports')} placeholder={t('搜索标题、正文、模型、原片或摘要', 'Search reports, models or videos')} value={query} onChange={event => setQuery(event.target.value)} onClear={() => setQuery('')} />
         <div className="clean-report-toolbar-right">
           {realReports.length > 0 && <SegmentedStrip
-            ariaLabel="报告归组模式"
+            ariaLabel={t('报告归组模式', 'Group reports')}
             value={viewMode}
             onValueChange={next => updateViewMode(next as ReportsViewMode)}
             items={[
-              { value: 'grouped', label: '按视频叠卡' },
-              { value: 'flat', label: '全部展开' },
+              { value: 'grouped', label: t('按视频叠卡', 'By video') },
+              { value: 'flat', label: t('全部展开', 'Show all') },
             ]}
           />}
-          {realReports.length > 0 && <div className="clean-seg-group" role="group" aria-label="报告排版视图">
-            <BeamHover radius={6}><button type="button" className="clean-seg-item inline-flex items-center gap-1" aria-pressed={layoutMode === 'grid'} onClick={() => updateLayoutMode('grid')}><LayoutGrid size={13} />网格</button></BeamHover>
-            <BeamHover radius={6}><button type="button" className="clean-seg-item inline-flex items-center gap-1" aria-pressed={layoutMode === 'list'} onClick={() => updateLayoutMode('list')}><List size={13} />列表</button></BeamHover>
+          {realReports.length > 0 && <div className="clean-seg-group" role="group" aria-label={t('报告排版视图', 'Report layout')}>
+            <BeamHover radius={6}><button type="button" className="clean-seg-item inline-flex items-center gap-1" aria-pressed={layoutMode === 'grid'} onClick={() => updateLayoutMode('grid')}><LayoutGrid size={13} />{t('网格', 'Grid')}</button></BeamHover>
+            <BeamHover radius={6}><button type="button" className="clean-seg-item inline-flex items-center gap-1" aria-pressed={layoutMode === 'list'} onClick={() => updateLayoutMode('list')}><List size={13} />{t('列表', 'List')}</button></BeamHover>
           </div>}
         </div>
       </div>
       {realReports.length > 0 && <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <div className="min-w-0"><Choice neutral identity compact label="按收藏夹筛选" value={folderFilter} options={[{ value: 'all', label: '全部收藏' }, { value: 'unclassified', label: '未分类' }, ...folders.map(folder => ({ value: String(folder.id), label: folder.name, folder }))]} onChange={setFolderFilter} /></div>
-        <div className="min-w-0"><Choice neutral compact label="按模板筛选" value={templateFilter} options={[{ value: 'all', label: '全部模板' }, { value: 'research', label: '深度研究' }, { value: 'visual', label: '视觉影像' }, { value: 'tutorial', label: '技术管线' }, { value: 'interview', label: '访谈观点' }]} onChange={setTemplateFilter} /></div>
-        {modelOptions.length > 2 && <div className="min-w-0"><Choice neutral compact label="按模型筛选" value={modelFilter} options={modelOptions} onChange={setModelFilter} /></div>}
-        {(hasFacetFilter || Boolean(q)) && <BeamHover radius={8}><Button className="clean-control rounded-lg px-3.5" type="button" variant="outline" onClick={() => { setQuery(''); setFolderFilter('all'); setTemplateFilter('all'); setModelFilter('all'); }}>清除筛选</Button></BeamHover>}
+        <div className="min-w-0"><Choice neutral identity compact label={t('按收藏夹筛选', 'Filter by folder')} value={folderFilter} options={[{ value: 'all', label: t('全部收藏', 'All folders') }, { value: 'unclassified', label: t('未分类', 'Unfiled') }, ...folders.map(folder => ({ value: String(folder.id), label: folder.name, folder }))]} onChange={setFolderFilter} /></div>
+        <div className="min-w-0"><Choice neutral compact label={t('按模板筛选', 'Filter by template')} value={templateFilter} options={[{ value: 'all', label: t('全部模板', 'All templates') }, { value: 'research', label: t('深度研究', 'Deep research') }, { value: 'visual', label: t('视觉影像', 'Visual analysis') }, { value: 'tutorial', label: t('技术管线', 'Technical workflow') }, { value: 'interview', label: t('访谈观点', 'Interview insights') }]} onChange={setTemplateFilter} /></div>
+        {modelOptions.length > 2 && <div className="min-w-0"><Choice neutral compact label={t('按模型筛选', 'Filter by model')} value={modelFilter} options={modelOptions} onChange={setModelFilter} /></div>}
+        {(hasFacetFilter || Boolean(q)) && <BeamHover radius={8}><Button className="clean-control rounded-lg px-3.5" type="button" variant="outline" onClick={() => { setQuery(''); setFolderFilter('all'); setTemplateFilter('all'); setModelFilter('all'); }}>{t('清除筛选', 'Clear filters')}</Button></BeamHover>}
         <span className="clean-count ml-auto" role="status">{statusSummary}</span>
       </div>}
     </div>
 
     {!listLoading && realReports.length === 0 && !q && <Card className="clean-report-empty">
       <div className="grid gap-1.5">
-        <h2 className="m-0 text-base font-semibold">还没有生成 AI 研究报告</h2>
-        <p className="m-0 text-sm text-muted-foreground">前往「资料库」选择任意已下载视频点击「分析 / 报告」即可生成图文拆解。</p>
+        <h2 className="m-0 text-base font-semibold">{t('还没有生成 AI 研究报告', 'No AI reports yet')}</h2>
+        <p className="m-0 text-sm text-muted-foreground">{t('前往「资料库」选择任意已下载视频点击「分析 / 报告」即可生成图文拆解。', 'Select Analysis on a downloaded video in Library to create an illustrated report.')}</p>
       </div>
     </Card>}
 
-    {!listLoading && realReports.length > 0 && totalVisible === 0 && <p className="m-0 text-sm text-muted-foreground">没有匹配的报告。可清除筛选条件或尝试其他关键词。</p>}
+    {!listLoading && realReports.length > 0 && totalVisible === 0 && <p className="m-0 text-sm text-muted-foreground">{t('没有匹配的报告。可清除筛选条件或尝试其他关键词。', 'No matching reports. Clear the filters or try other keywords.')}</p>}
 
     {viewMode === 'grouped' && reportGroups.length > 0 && <div className={layoutMode === 'list' ? 'clean-report-list-grid' : 'clean-report-grid'}>
       {reportGroups.map(group => {

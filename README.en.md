@@ -5,19 +5,19 @@
   </picture>
 </h1>
 
-Collect video references from 11 platforms, generate illustrated shot breakdowns and find scenes by a line of dialogue. **Saving clips requires no AI.**
+Collect video references from 11 platforms, generate illustrated shot breakdowns and find scenes by a line of dialogue. **Saving a bookmark requires no AI or video download.**
 
-**New in 1.1.7** — You can read, search and export existing reports after removing a bookmark or clearing the analysis cache. Open 设置 → 本地分析环境 to install or repair the optional analysis tools.
+**FrameTrace 1.2.0 release candidate** adds manual ordering, two download formats and English controls. The public download links below still point to 1.1.7.
 
 **[Download the latest release · 1.1.7](https://github.com/panlus/FrameTrace/releases/latest)** · [Changelog (中文)](CHANGELOG.md) · [Report an issue](https://github.com/panlus/FrameTrace/issues) · [中文](README.md)
 
 ![FrameTrace 1.1.6 in dark mode showing eight references with folders and tags](docs/images/library.png)
 
-*The 1.1.6 library shown here uses original fractal artwork and sample titles, platforms and download records. The interface is in Chinese.*
+*The 1.1.6 library shown here uses original fractal artwork and sample titles, platforms and download records. This screenshot uses the Chinese interface.*
 
-## Choose your download
+## Download and install FrameTrace
 
-**Before upgrading, quit FrameTrace and back up the entire `data/` folder and any custom download folder.** Version 1.1.7 upgrades the library to schema v12. Version 1.1.6 cannot open the upgraded library. Keep your pre-upgrade backup in case you need to roll back.
+**Before upgrading, quit FrameTrace and back up the entire `data/` folder and any custom download folder.** Versions 1.1.7 and 1.2.0 both use schema v12. The first launch of 1.2.0 initializes the custom order from your existing library. Version 1.1.6 cannot open the upgraded library. Keep your pre-upgrade backup in case you need to roll back.
 
 | Computer | Download 1.1.7 |
 | --- | --- |
@@ -31,31 +31,35 @@ Collect video references from 11 platforms, generate illustrated shot breakdowns
 Check your download against the [SHA-256 manifest](https://github.com/panlus/FrameTrace/releases/download/v1.1.7/release-manifest-1.1.7.json). Both platforms include the basic download tools.
 
 - **Windows** — Run the unsigned installer, choose a writable folder and open FrameTrace 帧迹.
-- **Mac** — Check the chip or processor in About This Mac. Open the DMG, drag FrameTrace.app to Applications, eject the disk image and launch from Applications. The app has an ad hoc signature and no Developer ID signature. The DMG is unsigned. Neither is notarized by Apple, so macOS may block launch.
+- **Mac** — Check the chip or processor in About This Mac. Open the DMG, drag `FrameTrace.app` to Applications, eject the disk image and launch from Applications. The app has an ad hoc signature and no Developer ID signature. The DMG is unsigned. Neither is notarized by Apple, so macOS may block launch.
 
 </details>
 
 <details>
-<summary>Updates and migration from the old Mac ZIP</summary>
+<summary>Check for updates, roll back or migrate from the old Mac ZIP</summary>
 
-Quit from the system tray or menu bar and back up `data/` and any custom download folder. On Windows, run the new installer. On Mac, replacing the app keeps the same user data.
+**Check for updates.** By default, FrameTrace checks GitHub for a stable release at most once every seven days. Use 设置 → 软件更新 to check manually or disable automatic checks. You decide when to download and install.
+
+**Upgrade.** Quit from the Windows system tray or Mac menu bar and back up your library. On Windows, run the new installer. On Mac, replacing the app keeps the same user data.
+
+**To return from 1.2.0 to 1.1.7**, quit FrameTrace and back up your current files. Restore `data/settings.json` from your pre-upgrade backup. If you had no settings file before upgrading, move the newer file to your backup folder. Version 1.1.7 cannot read the new format setting or display custom ordering.
 
 **To return to 1.1.6**, quit FrameTrace, save a separate copy of your newer data, reinstall 1.1.6 and restore the backup you made before upgrading. Reinstalling the older app alone cannot roll back the library. Your earlier backup will lack any changes made since the upgrade.
 
 **Moving from the old Mac ZIP?** Before you first launch the app, use Finder to copy the entire old `data` folder into `~/Library/Application Support/FrameTrace/`. Keep the `data` folder itself. Avoid overwriting or merging an existing library. Keep the old directory and external media until you have checked all file paths.
 
-By default, FrameTrace checks GitHub for a stable release at most once every seven days. You decide when to download and install. Use 设置 → 软件更新 to check manually or disable automatic checks.
-
 </details>
 
 ## Start with one clip
 
-1. **Save.** In Discover (发现), paste one video link or share text containing one link. Click 解析链接, then 收藏 on the result to save it. Discover no longer searches external sites by keyword.
-2. **Download.** In Library (资料库), organize clips into folders and add tags without an API key. To analyze a clip, click 下载 on its card. A link can resolve even when permissions or network conditions prevent a download.
-3. **Install the optional analysis tools.** In 1.1.7, open 设置 → 本地分析环境 to check, install or repair components and download the default speech model. You can also use 初始化本地 AI 分析环境 in the Windows Start menu or 安装或修复本地 AI… in the Mac menu bar.
-4. **Configure and analyze.** Go to 设置 → AI 模型与分析 API → 添加模型配置. Choose a provider, enter a key if required, select a model and click 添加并保存. On the downloaded clip, click 分析 / 报告 → 开始深度分析.
-5. **Read and export.** Open 报告 → 阅读报告 to review timecodes and keyframes by chapter. Choose 导出报告 for plain Markdown, a ZIP with images or PDF. PDF needs a compatible local browser. You can also choose 浏览器打印.
-6. **Find a scene.** Click 全库检索 or press `Ctrl + K` on Windows or `⌘ K` on Mac to search notes, reports and transcripts. In the example below, searching for 浪尖 (wave crest) and choosing 直达章节 on the 蓝色浪尖的落点 result takes you back to the first illustration.
+To reorder clips in the Library, choose **Custom**, clear search and extra filters, then press and hold a thumbnail. Drop it to save or press Esc to cancel. Each folder, the full library and unfiled items remember separate orders.
+
+1. **Save a bookmark.** In Discover (发现), paste a video link or share text containing one link. Click 解析链接, then 收藏 on the result. In Library (资料库), choose a folder and add tags or notes. Discover does not search external sites by keyword.
+2. **Get the video.** In 资料库, click 下载 to download the clip. Downloads depend on permissions and network access. For a Douyin clip you have not downloaded, you can also click 关联本地视频 to link a local copy.
+3. **Install the analysis tools.** Open 设置 → 本地分析环境 to check, install or repair components and download the default speech model. You can also use 初始化本地 AI 分析环境 in the Windows Start menu or 安装或修复本地 AI… in the Mac menu bar.
+4. **Generate a report.** Go to 设置 → AI 模型与分析 API → 添加模型配置. Choose a provider and model, enter a key if required and click 添加并保存. On the clip card, click 分析 / 报告 → 开始深度分析.
+5. **Read and export.** Open 报告 → 阅读报告 to review timecodes and keyframes by chapter. Choose 导出报告 for plain Markdown, a Markdown ZIP with images or PDF. PDF export needs a local installation of Edge, Chrome or Chromium. You can also choose 浏览器打印.
+6. **Find a scene.** Click 全库检索 or press `Ctrl + K` on Windows or `⌘ K` on Mac to search notes, reports and transcripts. In the example library below, search for 浪尖 (wave crest) and click 直达章节 on the 蓝色浪尖的落点 result.
 
 ![FrameTrace 1.1.6 report reader showing chapter timecodes and a blue fractal keyframe](docs/images/report.png)
 
@@ -68,25 +72,38 @@ Open 支持的平台与设置 in Discover or Settings to check download requirem
 
 | Platform | Link to paste |
 | --- | --- |
-| YouTube, Bilibili, Vimeo | A single video page. For Bilibili, try the full BV or av page if a short link lacks details. For Vimeo, use the numeric video page. |
-| Douyin, Xiaohongshu | A Douyin video or short link, or a Xiaohongshu video note. Douyin tries public sharing by default. If a short note link fails, copy the full address after the redirect. |
+| YouTube | A video page, a Short or a `youtu.be` link. |
+| Bilibili | A full BV or av video page, optionally with a part number. You can save a `b23.tv` short link. Use the final address after the redirect to fetch missing details. |
+| Vimeo | A public page in the form `vimeo.com/123456`. |
+| Douyin | A public video page, share link or share text. By default, FrameTrace tries the public share page. |
+| Xiaohongshu | A video note. If a short link fails, paste the final URL after the redirect, including the share parameters. |
 | MANA | A project page such as `manamana.net/video/detail?id=123`. |
-| Instagram, X / Twitter, Reddit | A public post with a single video. Avoid albums. |
-| TikTok, Pinterest | The full URL of one video or video Pin. Avoid profile and board links. |
+| Instagram, X / Twitter, Reddit | A public post with one video. Use native Reddit videos. Avoid galleries and links to other sites. |
+| TikTok, Pinterest | A full video page or a video Pin. Avoid profiles and boards. |
 
-For Bilibili and Vimeo, the menu beside 下载 lets you choose a signed-in browser for one download. Optional Douyin credentials are stored locally in plain text. Keep that file private.
+For Bilibili and Vimeo, use the menu beside 下载 to choose a signed-in browser for one download. Optional Douyin credentials live in the local plain-text file `data/douyin_cookie.txt`. Keep it private.
 
 </details>
 
-<details>
-<summary>Local data and network access</summary>
+## Find your library and exported files
 
-Bookmarks, notes, keyframes, transcripts and reports live in the local `data/` folder. Videos go to the folder set under 设置 → 视频下载. Shot detection and transcription run locally. Resolving links and downloading contact the source site. Installing components, fetching models and checking for updates require internet access.
+- **Library.** FrameTrace stores bookmarks, notes, keyframes, transcripts and reports locally. Windows uses `data/` under the installation folder by default. The Mac app uses `~/Library/Application Support/FrameTrace/data/`.
+- **Videos.** The default folder is `data/downloads/`. Changes under 设置 → 视频下载 apply to new downloads. If you move a video, use 文件已移走 → 重新关联本地文件… on its card to locate the file again.
+- **Exports.** Choose a destination in the save dialog. If no dialog appears, check your browser’s downloads.
+
+<details>
+<summary>Which operations use the network?</summary>
+
+Shot detection and transcription run locally. Resolving links and downloading videos contact the source site. Installing components, fetching models and checking for updates also require internet access.
 
 Cloud analysis may send clip details, notes, transcripts, keyframes or compressed audio and video to your provider and incur charges. Optional web research also sends search terms. Use only material you have permission to process. Redact paths, keys, cookies and private media from issue reports.
 
 </details>
 
 Developed by Panlus Jing with AI. Original work © 2026 Panlus Jing under the [MIT license](LICENSE). [Third-party terms](THIRD-PARTY-NOTICES.md) apply, including MIT + Commons Clause for React Bits ShapeGrid and Stack.
+
+**1.2.0 source builds** show Beta in the title and navigation. Choose **中文 / English** at the bottom left or in the top bar on smaller screens. Titles, notes, transcripts and existing reports keep their original language.
+
+In **Settings**, choose a resolution limit and a download format independently. **Edit-ready MP4** is the default. It copies compatible streams and converts other tracks to H.264 video or AAC audio. Silent videos stay silent. Choose **Original streams** to keep the source codecs. Changes apply to new downloads. X and some other sources may return a higher resolution than requested.
 
 [Build and test guide (Chinese)](https://github.com/panlus/FrameTrace/blob/main/docs/BUILD.md) · [macOS preview builds](https://github.com/panlus/FrameTrace/actions/workflows/macos.yml)

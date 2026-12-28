@@ -144,10 +144,11 @@ def validate_douyin_input(url: Any) -> tuple[str, str | None]:
 
 def _extract_aweme_id_from_canonical(url: str) -> str | None:
     parts = urlsplit(url)
-    host = (parts.hostname or "").lower()
-    if parts.scheme.lower() != "https" or host not in ("douyin.com", "www.douyin.com"):
+    if parts.scheme != "https" or parts.netloc.lower() not in ("douyin.com", "www.douyin.com"):
         return None
-    match = VIDEO_PATH_RE.fullmatch(parts.path)
+    # DTK normalizes shared slides and notes to /note/<id>. This is only a
+    # route hint. Use the same detail lookup to inspect every slide.
+    match = re.fullmatch(r"/(?:video|note)/([1-9][0-9]{14,21})/?", parts.path)
     return match[1] if match else None
 
 
@@ -209,6 +210,26 @@ def _share_item(html: str, aweme_id: str) -> dict[str, Any]:
                     item.setdefault("statistics", {})
                     return item
     raise ValueError("missing public video")
+
+
+def _empty_video(value: Any) -> bool:
+    """Distinguish empty video placeholders from possible media on a slide."""
+    if value is None:
+        return True
+    if not isinstance(value, dict):
+        return False
+    return all(not field or (key in ("play_addr", "download_addr")
+                             and isinstance(field, dict) and not any(field.values()))
+               for key, field in value.items())
+
+
+def _still_slide(image: Any) -> bool:
+    if not isinstance(image, dict) or image.get("clip_type") not in (None, 2):
+        return False
+    urls = image.get("url_list")
+    return (isinstance(urls, list) and any(isinstance(url, str) and url.strip() for url in urls)
+            and _empty_video(image.get("video"))
+            and not any(image.get(key) for key in ("live_photo", "live_photo_type", "video_id")))
 
 
 def _play_url(url: str) -> str | None:
@@ -310,7 +331,7 @@ class DouyinEngine:
                 raise BridgeError(502, "network_error", "抖音短链展开失败，请检查网络后重试。") from exc
         aweme_id = _extract_aweme_id_from_canonical(expanded)
         if not aweme_id:
-            raise BridgeError(422, "unsupported_url", "此抖音短链不是单个公开视频作品（暂不支持图文或直播间）。")
+            raise BridgeError(422, "unsupported_url", "此抖音短链未指向单个公开作品。")
         return f"https://www.douyin.com/video/{aweme_id}"
 
     def expand(self, url: str) -> str:
@@ -388,6 +409,18 @@ class DouyinEngine:
         canonical_url = f"https://www.douyin.com/video/{aweme_id}"
         if content.content_id and content.content_id != aweme_id:
             raise BridgeError(502, "extraction_failed", "抖音返回的作品编号与请求不匹配。")
+        if content.is_deleted:
+            raise BridgeError(422, "deleted", "平台已确认该作品被删除。")
+        if content.is_private:
+            raise BridgeError(422, "restricted", "此抖音作品限制访问，请在原平台确认播放权限。")
+        if content.kind.value == "image_album":
+            # DTK also calls mixed posts albums. Require an entirely still gallery.
+            raw = content.raw or {}
+            images = raw.get("images")
+            if (isinstance(images, list) and images and _empty_video(raw.get("video"))
+                    and not content.media.video and not content.media.streams
+                    and all(_still_slide(image) for image in images)):
+                raise BridgeError(422, "images_only", "该帖子仅含图片，无法收藏为视频。")
 
         covers = []
         for img in content.media.covers:

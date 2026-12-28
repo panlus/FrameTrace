@@ -1,5 +1,6 @@
 import { api, ApiError } from '../api';
 import type { ReportExportFormat } from '../types';
+import { t } from './i18n';
 
 interface FilePickerAcceptType {
   description?: string;
@@ -28,9 +29,9 @@ interface WindowWithSavePicker extends Window {
 }
 
 const FORMAT_META: Record<ReportExportFormat, { ext: string; mime: string; label: string }> = {
-  md_zip: { ext: '.zip', mime: 'application/zip', label: 'Markdown 图文报告包 (ZIP)' },
-  md: { ext: '.md', mime: 'text/markdown', label: 'Markdown 文档' },
-  pdf: { ext: '.pdf', mime: 'application/pdf', label: 'PDF 文档' },
+  md_zip: { ext: '.zip', mime: 'application/zip', get label() { return t('Markdown 图文报告包 (ZIP)', 'Markdown report with images (ZIP)'); } },
+  md: { ext: '.md', mime: 'text/markdown', get label() { return t('Markdown 文档', 'Markdown document'); } },
+  pdf: { ext: '.pdf', mime: 'application/pdf', get label() { return t('PDF 文档', 'PDF document'); } },
 };
 
 export function safeExportFilename(title: string, reportId: number, format: ReportExportFormat): string {

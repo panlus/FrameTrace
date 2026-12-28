@@ -72,6 +72,7 @@ class SettingsStore:
             "download_directory": str(Path(data_dir).absolute() / "downloads"),
             "report_directory": str(Path(data_dir).absolute() / "reports"),
             "download_quality": "best",
+            "download_format": "editing_mp4",
             "subtitle_mode": "none",
             "subtitle_languages": "",
             "glow_enabled": True,
@@ -109,6 +110,9 @@ class SettingsStore:
             elif key == "download_quality":
                 if not isinstance(value, str) or value not in ("best", "1080p", "720p", "480p"):
                     raise ValueError("下载画质必须是 best、1080p、720p 或 480p。")
+            elif key == "download_format":
+                if not isinstance(value, str) or value not in ("original", "editing_mp4"):
+                    raise ValueError("下载格式必须是原始音视频流或剪辑兼容 MP4。")
             elif key == "subtitle_mode":
                 if not isinstance(value, str) or value not in ("none", "original", "auto"):
                     raise ValueError("字幕偏好必须是 none、original 或 auto。")

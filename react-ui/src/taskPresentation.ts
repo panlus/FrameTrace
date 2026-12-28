@@ -21,16 +21,16 @@ export function dismissTask(task: DownloadTask, ids: string[]): string[] {
   try { localStorage.setItem(key, JSON.stringify(next)); } catch { /* Current-session dismissal still works. */ }
   return next;
 }
-export function taskTitle(task: DownloadTask, bookmarks: Bookmark[]): string {
+export function taskTitle(task: DownloadTask, bookmarks: Bookmark[], fallback = '视频任务', formatTitle?: (item: Bookmark) => string): string {
   if (task.status === 'completed' && task.files[0]) {
     const filename = task.files[0].split(/[\\/]/).filter(Boolean).pop();
     if (filename) return filename;
   }
-  const title = bookmarks.find(item => item.url === task.url)?.title;
-  if (title) return title;
+  const bookmark = bookmarks.find(item => item.url === task.url);
+  if (bookmark?.title) return formatTitle ? formatTitle(bookmark) : bookmark.title;
   try {
     const url = new URL(task.url);
     const id = url.searchParams.get('v') || url.pathname.split('/').filter(Boolean).pop() || url.hostname;
-    return id.replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 48) || '视频任务';
-  } catch { return '视频任务'; }
+    return id.replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 48) || fallback;
+  } catch { return fallback; }
 }

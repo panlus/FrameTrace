@@ -4,12 +4,14 @@ export type OpenDownload = (id: string, action: 'file' | 'folder') => void;
 export type Source = 'youtube' | 'bilibili' | 'vimeo' | 'instagram' | 'tiktok' | 'x' | 'pinterest' | 'reddit' | 'douyin' | 'xiaohongshu' | 'mana';
 export type FolderColor = 'cyan' | 'blue' | 'purple' | 'pink' | 'amber' | 'green';
 export type FolderIcon = 'folder' | 'bookmark' | 'star' | 'film' | 'book' | 'lightbulb' | 'image' | 'layers';
+export type DownloadFormat = 'original' | 'editing_mp4';
 export interface DownloadTask {
   id: string; task_id?: string; url: string;
   status: 'queued' | 'running' | 'cancelling' | 'cancelled' | 'completed' | 'failed' | 'error' | 'missing';
   message: string; error_code?: string; files: string[]; bytes?: number; created_at: string | number;
   completed_at?: string; persisted?: boolean; directory?: string; relinked?: boolean;
-  phase?: 'downloading' | 'processing' | 'merging' | 'finalizing' | null;
+  download_format?: DownloadFormat;
+  phase?: 'downloading' | 'processing' | 'merging' | 'remuxing' | 'transcoding' | 'finalizing' | null;
   percent?: number | null; speed_bps?: number | null; eta_seconds?: number | null;
   down_bytes?: number | null; total_bytes?: number | null; is_estimate?: boolean | null;
 }
@@ -44,9 +46,15 @@ export interface Bookmark extends VideoItem {
 }
 export interface Folder { id: number; name: string; color: FolderColor; icon: FolderIcon; count?: number; created_at?: string; updated_at?: string }
 export interface TagCatalog { tags: { name: string; count: number }[] }
-export interface LibraryResponse { items: Bookmark[]; total: number; filtered: number }
+export interface LibraryOrder { ids: number[]; revision?: number }
+export interface LibraryResponse {
+  items: Bookmark[]; total: number; filtered: number;
+  data_id?: string;
+  orders?: Record<string, LibraryOrder>;
+}
 export interface FoldersResponse { items: Folder[]; total: number; unclassified: number }
 export interface Capabilities {
+  download_sources?: Source[];
   system?: string; mac_app?: boolean; cobalt?: boolean; douyin_api?: boolean; douyin_guest?: boolean;
   douyin_state?: 'missing' | 'disabled' | 'failed' | 'started';
   cancel_download?: boolean; yt_dlp: boolean; metadata_resolution?: boolean; vimeo_public_metadata?: boolean;
@@ -57,17 +65,20 @@ export interface Capabilities {
   vocal_separation?: boolean; ai_providers?: boolean; ai_providers_configured?: number; multi_model_reports?: boolean;
   fts5_trigram?: boolean; global_search?: boolean; export_markdown?: boolean; export_pdf?: boolean;
 }
-export interface Health { ok: boolean; app: string; version: string; capabilities: Capabilities }
+export interface Health { source_build?: boolean; ok: boolean; app: string; version: string; capabilities: Capabilities; data_id?: string }
 export interface Settings {
   download_directory: string; report_directory: string;
   download_quality: 'best' | '1080p' | '720p' | '480p';
+  download_format: DownloadFormat;
   subtitle_mode: 'none' | 'original' | 'auto'; subtitle_languages: string;
   glow_enabled: boolean; reduced_motion: boolean;
 }
 export interface SettingsResponse { settings: Settings; defaults: Settings; capabilities: { custom_output_paths: boolean; download_preferences: boolean } }
-export interface DiscoverResponse { status: 'unverified' | 'resolved' | 'external' | 'results' | 'error'; items: VideoItem[]; external_url?: string; message: string; error_code?: string }
+export interface DiscoverResponse { can_download?: boolean; status: 'unavailable' | 'unverified' | 'resolved' | 'external' | 'results' | 'error'; items: VideoItem[]; external_url?: string; message: string; error_code?: string }
 export interface LibraryFilters { q?: string; source?: Source | 'all'; folder?: string | number; tag?: string }
-export type Notify = (message: string, kind?: 'success' | 'error' | 'info') => void;
+export type UiMessage = string | { zh: string; en: string };
+export type Notify<T = string> = (message: T, kind?: 'success' | 'error' | 'info') => void;
+export type CleanNotify = Notify<UiMessage>;
 export type View = 'discover' | 'library' | 'reports' | 'settings';
 
 export interface AIProvider {

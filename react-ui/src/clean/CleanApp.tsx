@@ -1,24 +1,27 @@
+import { englishMessage, localizedMessage, msg, plural, uiError, setLanguage, t, useLanguage } from './i18n';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Compass, Library, NotebookText, Settings2, Activity, Circle, RefreshCw, Search, Sparkles } from 'lucide-react';
 import ShapeGrid from '../vendor/react-bits/ShapeGrid/ShapeGrid';
 import { AnimatePresence, motion, MotionConfig } from 'motion/react';
-import { ApiError, api, errorMessage, isAbort, safeExternalUrl } from '../api';
+import { ApiError, api, isAbort, safeExternalUrl } from '../api';
 import { useDownloadTasks, useRoute } from '../hooks';
 import { CleanDownloadDock } from './CleanDownloadDock';
 import { CleanAnalysisDock } from './CleanAnalysisDock';
 import { createPortal } from 'react-dom';
 import { BrandMark } from '../components/BrandMark';
 import { HaloPolishedNotification } from '../components/ui/halo-notification';
-import type { AnalyzeOptions, Bookmark, Folder, Health, Notify, PipelineTask, ReportFocusTarget, SettingsResponse, View } from '../types';
+import type { AnalyzeOptions, Bookmark, Folder, Health, CleanNotify, UiMessage, PipelineTask, ReportFocusTarget, SettingsResponse, View } from '../types';
 import type { CardActions } from './CleanCard';
 import { PlatformGuide, guideSource, type GuideRequest } from './PlatformGuide';
 import { Button } from '../components/ui/button';
-import { BeamHover, BeamPaletteContext, Choice, CleanDialog, DialogFormActions, DialogNoticeHost, loadBeamPalette, saveBeamPalette, type BeamPalette } from './CleanControls';
+import { BeamHover, BeamPaletteContext, Choice, CleanDialog, DialogFormActions, DialogNoticeHost, loadBeamPalette, saveBeamPalette, SegmentedStrip, type BeamPalette } from './CleanControls';
 import { CleanAnalyzeDialog } from './CleanAnalyzeDialog';
 import { CleanLibrary } from './CleanLibrary';
+import { useLibraryCollection } from './useLibraryCollection';
 import { CleanDiscover } from './CleanDiscover';
 import { CleanReports } from './CleanReports';
 import { CleanSearchDialog } from './CleanSearchDialog';
+import { CleanMarkdown } from './CleanMarkdown';
 import { useUpdates } from './useUpdates';
 import { CleanSettings } from './CleanSettings';
 
@@ -44,14 +47,14 @@ function subscribeMotion(change: () => void) {
 const systemReducedMotion = () => window.matchMedia(motionQuery).matches;
 
 const pages = [
-  { value: 'discover', label: '发现', icon: Compass },
-  { value: 'library', label: '资料库', icon: Library },
-  { value: 'reports', label: '报告', icon: NotebookText },
-  { value: 'settings', label: '设置', icon: Settings2 },
+  { value: 'discover', get label() { return t('发现', 'Discover'); }, icon: Compass },
+  { value: 'library', get label() { return t('资料库', 'Library'); }, icon: Library },
+  { value: 'reports', get label() { return t('报告', 'Reports'); }, icon: NotebookText },
+  { value: 'settings', get label() { return t('设置', 'Settings'); }, icon: Settings2 },
 ] as const satisfies ReadonlyArray<{ value: View; label: string; icon: typeof Compass }>;
 
 const retryModes = [
-  { value: 'anonymous', label: '匿名下载' }, { value: 'chrome', label: 'Chrome' },
+  { value: 'anonymous', get label() { return t('匿名下载', 'Download anonymously'); } }, { value: 'chrome', label: 'Chrome' },
   { value: 'edge', label: 'Edge' }, { value: 'firefox', label: 'Firefox' },
 ] satisfies { value: 'anonymous' | 'chrome' | 'edge' | 'firefox'; label: string }[];
 
@@ -62,22 +65,31 @@ function isTaskActive(task: PipelineTask): boolean {
 function RetryDownloadDialog({ url, download, close }: { url: string; download: CardActions['download']; close: () => void }) {
   const [selection, setSelection] = useState<string | null>(null);
   const mode = retryModes.find(option => option.value === selection)?.value;
-  return <CleanDialog title="重新下载" compact onClose={close}>
+  return <CleanDialog title={t("重新下载", 'Download again')} compact onClose={close}>
     <form className="grid gap-4" onSubmit={event => {
       event.preventDefault();
       if (!mode) return;
       download({ url }, { browser_cookies: mode === 'anonymous' ? null : mode });
       close();
     }}>
-      <Choice neutral inDialog label="仅本次下载使用" placeholder="选择下载方式" value={selection} onChange={setSelection} options={retryModes} />
-      <DialogFormActions label="确认并下载" valid={Boolean(mode)} busy={false} onCancel={close} />
+      <Choice neutral inDialog label={t("仅本次下载使用", 'For this download only')} placeholder={t("选择下载方式", 'Choose download method')} value={selection} onChange={setSelection} options={retryModes} />
+      <DialogFormActions label={t("确认并下载", 'Confirm download')} valid={Boolean(mode)} busy={false} onCancel={close} />
     </form>
   </CleanDialog>;
 }
 
 export function CleanApp() {
+  const language = useLanguage();
+  const [health, setHealth] = useState<Health | null>(null);
+  const beta = health?.source_build === true;
+  useLayoutEffect(() => {
+    document.documentElement.lang = language === 'zh' ? 'zh-CN' : 'en';
+    document.title = t('FrameTrace 帧迹', 'FrameTrace') + (beta ? ' · Beta' : '') + ' · by Panlus Jing';
+  }, [language, beta]);
   const updates = useUpdates();
   const release = updates.state;
+  const updateBusy = Boolean(updates.busy) || updates.handoff === 'opening';
+  const updateLabel = release?.platform ? t('下载 ', 'Download ') + release.platform + t(' 版', '') : t('查看发布页', 'View release');
   const { view, report, navigate } = useRoute();
   const library = useRef<{ openBookmark: (item: Bookmark) => void; focusBookmark: (bookmarkId: number) => void }>(null);
   const currentNav = useRef<HTMLButtonElement>(null);
@@ -94,9 +106,9 @@ export function CleanApp() {
     }
     window.scrollTo({ top: 0, behavior: 'instant' });
   }, [view, report]);
-  const [bookmarks, setBookmarks] = useState<Bookmark[]>([]); const [folders, setFolders] = useState<Folder[]>([]); const [tags, setTags] = useState<string[]>([]);
-  const [health, setHealth] = useState<Health | null>(null); const [settings, setSettings] = useState<SettingsResponse | null>(null);
-  const [revision, setRevision] = useState(0); const [loading, setLoading] = useState(true); const [error, setError] = useState('');
+  const [folders, setFolders] = useState<Folder[]>([]); const [tags, setTags] = useState<string[]>([]);
+  const [settings, setSettings] = useState<SettingsResponse | null>(null);
+  const [revision, setRevision] = useState(0); const [loading, setLoading] = useState(true); const [errors, setErrors] = useState<UiMessage[]>([]);
   const [showTasks, setShowTasks] = useState(false);
   const [showAnalysisTasks, setShowAnalysisTasks] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -194,12 +206,12 @@ export function CleanApp() {
   const announcedTaskIds = useRef(new Set<string>());
   const pipelinePollSeq = useRef(0);
   const pending = useRef(new Set<string>());
-  const [notice, setNotice] = useState<{ id: number; message: string; kind: string } | null>(null);
+  const [notice, setNotice] = useState<{ id: number; message: UiMessage; kind: string } | null>(null);
   const [noticeHost, setNoticeHost] = useState<HTMLDivElement | null>(null);
   const [noticeFocused, setNoticeFocused] = useState(false);
   const returnFocus = useRef<HTMLElement | null>(null);
   const sequence = useRef(0);
-  const notify: Notify = useCallback((message, kind = 'info') => {
+  const notify: CleanNotify = useCallback((message, kind = 'info') => {
     setNotice({ id: ++sequence.current, message, kind });
   }, []);
   const dismissNotice = () => {
@@ -216,25 +228,33 @@ export function CleanApp() {
       notice.kind === 'error' ? 6500 : 3500);
     return () => window.clearTimeout(timer);
   }, [notice, noticeFocused]);
-  const replaceItem = useCallback((item: Bookmark) => {
-    setBookmarks(current => current.some(previous => previous.id === item.id)
-      ? current.map(previous => previous.id === item.id ? item : previous) : [item, ...current]);
-  }, []);
   const changed = useCallback(() => setRevision(current => current + 1), []);
+  const { items: bookmarks, orders, reorder, replaceItem, load, refresh } = useLibraryCollection(changed, notify);
   const downloads = useDownloadTasks(changed);
   // Library is delivered independently: slow folders/tags must never gate thumbnails.
   useEffect(() => {
-    const controller = new AbortController(); setLoading(true); setError('');
-    const fail = (reason: unknown) => { if (!controller.signal.aborted && !isAbort(reason)) setError(current => [current, errorMessage(reason)].filter(Boolean).join(' · ')); };
-    void api.library({}, controller.signal).then(result => { if (!controller.signal.aborted) setBookmarks(result.items); }).catch(fail).finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    const controller = new AbortController(); setLoading(true); setErrors([]);
+    const fail = (reason: unknown) => { if (!controller.signal.aborted && !isAbort(reason)) setErrors(current => [...current, uiError(reason)]); };
+    const service = api.health(controller.signal).then(result => {
+      if (!controller.signal.aborted) setHealth(result);
+      return result.data_id;
+    }).catch(reason => {
+      if (!controller.signal.aborted && !isAbort(reason)) notify(uiError(reason), 'error');
+      return undefined;
+    });
+    void load(async () => {
+      const result = await api.library({}, controller.signal);
+      // An already-running server may still supply the library ID only in health.
+      if (result.orders && !result.data_id) result.data_id = await service;
+      return result;
+    }, controller.signal).catch(fail).finally(() => { if (!controller.signal.aborted) setLoading(false); });
     void api.folders(controller.signal).then(result => { if (!controller.signal.aborted) setFolders(result.items); }).catch(fail);
     void api.tags(controller.signal).then(result => { if (!controller.signal.aborted) setTags(result.tags.filter(tag => tag.count > 0).map(tag => tag.name)); }).catch(fail);
     return () => controller.abort();
-  }, [revision]);
+  }, [revision, load, notify]);
   useEffect(() => {
     const controller = new AbortController();
-    const fail = (reason: unknown) => { if (!controller.signal.aborted && !isAbort(reason)) notify(errorMessage(reason), 'error'); };
-    void api.health(controller.signal).then(result => { if (!controller.signal.aborted) setHealth(result); }).catch(fail);
+    const fail = (reason: unknown) => { if (!controller.signal.aborted && !isAbort(reason)) notify(uiError(reason), 'error'); };
     void api.settings(controller.signal).then(result => { if (!controller.signal.aborted) setSettings(result); }).catch(fail);
     return () => controller.abort();
   }, [revision, notify]);
@@ -282,7 +302,7 @@ export function CleanApp() {
             if (task.status === 'completed') {
               changedRef.current();
               setReportsRevision(current => current + 1);
-              notifyRef.current(task.warnings.length ? `${task.message}（含 ${task.warnings.length} 条提示）` : task.message, 'success');
+              notifyRef.current(task.warnings.length ? msg(`${task.message}（含 ${task.warnings.length} 条提示）`, `${englishMessage(task.message)} (${task.warnings.length} ${plural(task.warnings.length, 'notice')})`) : task.message, 'success');
               const stillRunningSameBookmark = relevant.some(
                 other => other.id !== task.id && other.bookmark_id === task.bookmark_id && isTaskActive(other),
               );
@@ -292,15 +312,15 @@ export function CleanApp() {
               }
             } else if (task.status === 'failed') {
               changedRef.current();
-              notifyRef.current(`${task.bookmark_title}：${task.message || '深度分析失败，请重试。'}`, 'error');
+              notifyRef.current(msg(`${task.bookmark_title}：${task.message || '深度分析失败，请重试。'}`, `${task.bookmark_title}: ${englishMessage(task.message) || 'Analysis failed. Try again.'}`), 'error');
             } else if (task.status === 'cancelled') {
-              notifyRef.current(task.message || '深度分析任务已取消。', 'info');
+              notifyRef.current(task.message || msg('深度分析任务已取消。', 'Analysis cancelled.'), 'info');
             }
           }
           keepPolling = relevant.some(isTaskActive);
         }
       } catch (reason) {
-        if (!cancelled && !isAbort(reason)) notifyRef.current(errorMessage(reason), 'error');
+        if (!cancelled && !isAbort(reason)) notifyRef.current(uiError(reason), 'error');
       }
       if (!cancelled && keepPolling) timer = window.setTimeout(() => { void poll(); }, 900);
     };
@@ -313,13 +333,13 @@ export function CleanApp() {
     const task = result.task;
     trackedTaskIds.current.add(task.id);
     setPipelineTasks(current => [task, ...current.filter(item => item.id !== task.id)]);
-    notify(task.message || '深度分析流水线已启动。', 'info');
+    notify(task.message || msg('深度分析流水线已启动。', 'Analysis started.'), 'info');
   }, [notify]);
   const cancelAnalysis = useCallback(async (taskId: string) => {
     const result = await api.cancelPipeline(taskId);
     const task = result.task;
     setPipelineTasks(current => current.map(item => item.id === task.id ? task : item));
-    notify('已请求取消深度分析任务。', 'info');
+    notify(msg('已请求取消深度分析任务。', 'Cancellation requested.'), 'info');
   }, [notify]);
   const locateBookmark = useCallback((bookmarkId: number) => {
     skipScrollTop.current = true;
@@ -339,7 +359,7 @@ export function CleanApp() {
     const clean = tag.trim();
     if (!clean) return;
     if (bookmark.tags.includes(clean)) {
-      notify(`原视频已包含标签「${clean}」。`, 'info');
+      notify(msg(`原视频已包含标签「${clean}」。`, `This video already has the tag “${clean}”.`), 'info');
       return;
     }
     try {
@@ -347,15 +367,23 @@ export function CleanApp() {
       const result = await api.updateBookmark(bookmark.id, { tags: nextTags });
       replaceItem(result.item);
       changed();
-      notify(`已将标签「${clean}」加入原视频。`, 'success');
+      notify(msg(`已将标签「${clean}」加入原视频。`, `Added “${clean}” to the video.`), 'success');
     } catch (reason) {
-      notify(errorMessage(reason), 'error');
+      notify(uiError(reason), 'error');
     }
   }, [replaceItem, changed, notify]);
-  const actions: CardActions = {
+  // Event handlers can be retried later. Read the latest committed data without
+  // invalidating every card when the task hook recreates its refresh function.
+  const cardState = { bookmarks, refresh: downloads.refresh, directory: settings?.settings.download_directory };
+  const cardStateRef = useRef(cardState);
+  useLayoutEffect(() => { cardStateRef.current = cardState; });
+  const openCardReport = useCallback((id: string) => navigateRef.current('reports', id), []);
+  const actions = useMemo<CardActions>(() => ({
+    downloadSources: health?.capabilities.download_sources,
+    browserDownloads: health?.capabilities.yt_dlp,
     platformHelp: guide => {
       setShowTasks(false);
-      const saved = guide.source === 'douyin' && bookmarks.find(item => item.url === guide.url);
+      const saved = guide.source === 'douyin' && cardStateRef.current.bookmarks.find(item => item.url === guide.url);
       setGuide(saved && !saved.downloaded && !saved.download && !saved.missing_download
         ? { ...guide, relink: () => actions.relinkDownload?.(saved) } : guide);
     },
@@ -367,26 +395,26 @@ export function CleanApp() {
     },
     download: async (item, options) => {
       if (pending.current.has(item.url)) return; pending.current.add(item.url);
-      try { const result = await api.download(item.url, options); downloads.refresh(); setShowAnalysisTasks(false); setShowTasks(true); notify(result.task.message || '下载任务已提交。'); }
+      try { const result = await api.download(item.url, options); cardStateRef.current.refresh(); setShowAnalysisTasks(false); setShowTasks(true); notify(result.task.message || msg('下载任务已提交。', 'Download queued.')); }
       catch (reason) {
         const source = guideSource(item.url);
         if (source && reason instanceof ApiError) {
           actions.platformHelp?.({ source, url: item.url, code: reason.code, operation: '下载', retry: () => actions.retryDownload(item) });
         }
-        notify(errorMessage(reason), 'error');
+        notify(uiError(reason), 'error');
       } finally { pending.current.delete(item.url); }
     },
     analyze: item => {
-      const saved = bookmarks.find(bookmark => bookmark.url === item.url);
+      const saved = cardStateRef.current.bookmarks.find(bookmark => bookmark.url === item.url);
       if (saved) setAnalyzeBookmark(saved);
-      else notify('请先点击「收藏」并下载该视频，再执行深度分析。', 'info');
+      else notify(msg('请先点击「收藏」并下载该视频，再执行深度分析。', 'Bookmark and download this video first, then start analysis.'), 'info');
     },
     openDownload: (id, action) => {
       void api.openDownload(id, action).catch(reason => {
-        notify(errorMessage(reason), 'error');
+        notify(uiError(reason), 'error');
         if (reason instanceof ApiError && reason.code === 'media_unavailable') {
           changed();
-          downloads.refresh();
+          cardStateRef.current.refresh();
         }
       });
     },
@@ -396,20 +424,20 @@ export function CleanApp() {
       if (pending.current.has(key)) return;
       pending.current.add(key);
       try {
-        const initialDir = item.missing_download?.directory || settings?.settings.download_directory;
+        const initialDir = item.missing_download?.directory || cardStateRef.current.directory;
         const picked = await api.pickMediaFile(initialDir);
         if (picked.cancelled || !picked.path) return;
         const res = await api.relinkDownload(Number(item.id), picked.path);
         replaceItem(res.item);
-        downloads.refresh();
-        notify('已关联本地视频文件。', 'success');
+        cardStateRef.current.refresh();
+        notify(msg('已关联本地视频文件。', 'Linked local video.'), 'success');
       } catch (reason) {
-        notify(errorMessage(reason), 'error');
+        notify(uiError(reason), 'error');
       } finally {
         pending.current.delete(key);
       }
     },
-  };
+  }), [changed, notify, replaceItem, health]);
   const compact = useSyncExternalStore(subscribeRail, compactRail, () => false);
   const hidden = useSyncExternalStore(subscribeVisibility, documentHidden, () => true);
   const systemReduced = useSyncExternalStore(subscribeMotion, systemReducedMotion, () => true);
@@ -433,15 +461,18 @@ export function CleanApp() {
         <div className="clean-brand">
           <BrandMark />
           <span className="clean-brand-text">
-            <span>FrameTrace</span>
-            <span className="clean-brand-zh">帧迹</span>
+            <span>FrameTrace{beta && !compact && <sup className="ml-1 text-xs font-semibold tracking-normal text-primary">Beta</sup>}</span>
+            {(language === 'zh' || (beta && compact)) && <span className="clean-brand-zh">
+              {language === 'zh' && '帧迹'}
+              {beta && compact && <span className="tracking-normal text-primary">{language === 'zh' && ' · '}Beta</span>}
+            </span>}
           </span>
         </div>
-        <nav aria-label="主导航" className="clean-nav">
+        <nav aria-label={t("主导航", 'Main navigation')} className="clean-nav">
           {pages.map(({value, label, icon: Icon}) =>
             <BeamHover key={value} inline={false} radius={8}>
               <Button variant="ghost" ref={view === value ? currentNav : undefined}
-                type="button" aria-current={view === value ? 'page' : undefined} className="clean-nav-action w-full justify-center md:justify-start focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-ring"
+                type="button" aria-current={view === value ? 'page' : undefined} className={`clean-nav-action w-full justify-center md:justify-start focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-ring ${language === 'en' ? 'max-sm:text-xs max-sm:gap-1' : ''}`}
                 onClick={() => { focusNav.current = view !== value; navigate(value); }}>
                 {view === value && <motion.span aria-hidden="true" className="clean-nav-selection"
                   layoutId={reduceMotion || hidden ? undefined : 'current-page'} transition={{ type: 'spring', duration: .28, bounce: 0 }} />}
@@ -452,10 +483,10 @@ export function CleanApp() {
         <div className="clean-rail-search">
           <BeamHover inline={false} radius={8}>
             <Button type="button" variant="outline" className="clean-control clean-search-trigger w-full justify-start rounded-lg px-2.5"
-              aria-label="全库全文检索 (Ctrl+K)" title="全库检索收藏、报告章节与语音转录 (Ctrl+K)"
+              aria-label={t("全库全文检索 (Ctrl+K)", 'Search library (Ctrl+K)')} title={t("全库检索收藏、报告章节与语音转录 (Ctrl+K)", 'Search bookmarks, report sections and transcripts (Ctrl+K)')}
               onClick={() => setSearchOpen(true)}>
               <Search aria-hidden="true" size={15} className="shrink-0" />
-              <span className="truncate">全库检索</span>
+              <span className="truncate">{t("全库检索", 'Search')}</span>
               <kbd className="clean-search-kbd">Ctrl K</kbd>
             </Button>
           </BeamHover>
@@ -465,58 +496,65 @@ export function CleanApp() {
             downloads={downloads} bookmarks={bookmarks} compact={compact} health={health} actions={actions} reduced={reduceMotion} />
           <CleanAnalysisDock open={showAnalysisTasks} onOpenChange={next => { setShowAnalysisTasks(next); if (next) setShowTasks(false); }}
             tasks={pipelineTasks} bookmarks={bookmarks} compact={compact} reduced={reduceMotion}
-            onCancel={id => void cancelAnalysis(id).catch(reason => notify(errorMessage(reason), 'error'))}
+            onCancel={id => void cancelAnalysis(id).catch(reason => notify(uiError(reason), 'error'))}
             onInspect={bookmark => { setShowAnalysisTasks(false); setAnalyzeBookmark(bookmark); }}
             onOpenReport={reportId => { setShowAnalysisTasks(false); navigate('reports', reportId); }} />
         </div>
         <div className="clean-rail-footer">
+          <SegmentedStrip className="box-border" ariaLabel="语言 / Language" fullWidth value={language} onValueChange={setLanguage}
+            items={[{ value: 'zh', label: '中文' }, { value: 'en', label: 'English' }]} />
           <BeamHover inline={false} radius={8}>
             <Button type="button" variant="outline" size="sm" className="h-8 w-full justify-start text-xs text-muted-foreground max-md:px-2"
-              disabled={Boolean(updates.busy)} aria-label="检查更新" title="检查更新"
+              disabled={Boolean(updates.busy)} aria-label={t("检查更新", 'Check for updates')} title={t("检查更新", 'Check for updates')}
               onClick={async () => {
                 const message = await updates.run({ action: 'check' });
                 if (message) notify(message, 'info');
               }}>
-              <RefreshCw aria-hidden="true" className="size-3.5" />
-              <span className="max-md:sr-only">{updates.busy === 'check' ? '正在检查…' : '检查更新'}</span>
+              <RefreshCw aria-hidden="true" className={release?.notify && compact ? 'size-3.5 text-primary' : 'size-3.5'} />
+              <span className="max-md:sr-only">{updates.busy === 'check' ? t('正在检查…', 'Checking…') : t('检查更新', 'Check for updates')}</span>
             </Button>
           </BeamHover>
           <BeamHover inline={false} radius={8}>
             <button type="button" className="clean-beam-toggle" data-palette={beamPalette}
-              title="点击切换卡片悬停流光边配色（彩虹流光 / 冰青冷光）"
-              aria-label={`卡片流光边配色：${beamPalette === 'colorful' ? '彩虹流光' : '冰青冷光'}，点击切换`}
+              title={t("点击切换卡片悬停流光边配色（彩虹流光 / 冰青冷光）", 'Switch the card highlight between Rainbow and Ice')}
+              aria-label={t(`卡片流光边配色：${beamPalette === 'colorful' ? '彩虹流光' : '冰青冷光'}，点击切换`, `Highlight: ${beamPalette === 'colorful' ? 'Rainbow' : 'Ice'}. Click to switch.`)}
               onClick={() => setBeamPalette(beamPalette === 'colorful' ? 'ice' : 'colorful')}>
               <span aria-hidden="true" className="clean-beam-dot" />
-              <span>光边：{beamPalette === 'colorful' ? '彩虹' : '冰青'}</span>
+              <span>{t("光边：", 'Glow: ')}{beamPalette === 'colorful' ? t('彩虹', 'Rainbow') : t('冰青', 'Ice')}</span>
             </button>
           </BeamHover>
-          {release?.notify ? <Button type="button" size="xs" variant="ghost" className="clean-rail-status justify-start"
-            aria-label={'查看新版本 ' + release.version} title={'发现新版本 ' + release.version} onClick={() => updates.setOpen(true)}>
+          {release?.notify ? <Button type="button" size="xs" variant="ghost" className="clean-rail-status justify-start max-md:hidden"
+            aria-label={t('查看新版本 ', 'View update ') + release.version} title={t('发现新版本 ', 'New version ') + release.version} onClick={event => { updates.returnTo.current = event.currentTarget; updates.setOpen(true); }}>
             <Circle aria-hidden="true" className="size-2 fill-current" />
-            <span>本地服务 {release.current}</span>
+            <span>{t("本地服务", 'Local service')} {release.current}</span>
           </Button> : <div className="clean-rail-status" role="status">
             <Activity aria-hidden="true" size={14} />
-            <span>{health?.ok ? `本地服务 ${health.version}` : '服务状态待确认'}</span>
+            <span>{health?.ok ? t(`本地服务 ${health.version}`, `Local service ${health.version}`) : t('服务状态待确认', 'Service status unknown')}</span>
           </div>}
         </div>
       </aside>
       <main className="min-w-0">
         {runningPipelines.length > 0 && <header className="clean-task-header">
           <div className="clean-topbar">
-            {runningPipelines.map(task => <BeamHover key={task.id} radius={8}><Button type="button" variant="outline" size="sm" className="clean-control rounded-lg tabular-nums"
+            {runningPipelines.map(task => <BeamHover key={task.id} radius={8}><Button type="button" variant="outline" size="sm" className="clean-control min-w-0 max-w-full rounded-lg tabular-nums" title={task.bookmark_title || undefined}
               onClick={() => {
                 const target = bookmarks.find(bookmark => bookmark.id === task.bookmark_id);
                 if (target) setAnalyzeBookmark(target);
               }}>
-              <Sparkles aria-hidden="true" size={14} />深度分析中 {task.percent}% · {task.bookmark_title}
+              <Sparkles aria-hidden="true" size={14} />
+              <span className="truncate">{t("深度分析中", 'Analyzing')} {task.percent}%{task.bookmark_title && ` · ${task.bookmark_title}`}</span>
             </Button></BeamHover>)}
           </div>
         </header>}
         {/* Library remains alive across navigation as well as filter changes. */}
-        <div hidden={view !== 'library'}><CleanLibrary ref={library} replaceItem={replaceItem} items={bookmarks} folders={folders} tags={tags} tasks={downloads.tasks} actions={actions} changed={changed} onOpenReport={id => navigate('reports', id)} notify={notify} loading={loading} error={error} /></div>
+        <div hidden={view !== 'library'}>
+          <CleanLibrary ref={library} active={view === 'library' && !hidden && !searchOpen} systemReduced={systemReduced} reduced={reduceMotion}
+            replaceItem={replaceItem} items={bookmarks} orders={orders} reorder={reorder} refresh={refresh} folders={folders} tags={tags} tasks={downloads.tasks}
+            actions={actions} changed={changed} onOpenReport={openCardReport} notify={notify} loading={loading} error={errors.map(message => localizedMessage(message)).join(' · ')} />
+        </div>
         <div hidden={view !== 'discover'}><CleanDiscover active={view === 'discover'} openBookmark={item => {
           focusNav.current = true; navigate('library'); library.current?.openBookmark(item);
-        }} onNavigate={target => { focusNav.current = true; navigate(target); }} onOpenReport={id => navigate('reports', id)} onOpenSearch={() => setSearchOpen(true)} reportsRevision={reportsRevision} bookmarks={bookmarks} folders={folders} tasks={downloads.tasks} actions={actions} replaceItem={replaceItem} notify={notify} /></div>
+        }} onNavigate={target => { focusNav.current = true; navigate(target); }} onOpenReport={openCardReport} onOpenSearch={() => setSearchOpen(true)} reportsRevision={reportsRevision} bookmarks={bookmarks} folders={folders} tasks={downloads.tasks} actions={actions} replaceItem={replaceItem} notify={notify} /></div>
         {view === 'reports' && <CleanReports bookmarks={bookmarks} folders={folders} selected={report} onSelect={id => { setReportFocus(null); navigate('reports', id); }} onAnalyze={bookmark => setAnalyzeBookmark(bookmark)} onLocateBookmark={locateBookmark} onAdoptTag={adoptReportTag} onReportsChanged={changed} notify={notify} revision={reportsRevision} focusTarget={reportFocus} onConsumeFocus={() => setReportFocus(null)} exportPdfSupported={health?.capabilities.export_pdf !== false} />}
         {view === 'settings' && <CleanSettings openGuide={() => setGuide({})} updates={updates} settings={settings} onSaved={next => {
           const dirChanged = next.settings.download_directory !== settings?.settings.download_directory;
@@ -527,20 +565,30 @@ export function CleanApp() {
           }
         }} notify={notify} reload={changed} />}
       </main>
-      <AnimatePresence initial={false}>{updates.open && release?.version && <CleanDialog compact title={'发现新版本 ' + release.version}
-        onClose={() => updates.setOpen(false)} busy={Boolean(updates.busy)}>
-        <p className="text-sm text-muted-foreground">当前版本 {release.current} · 下载后请手动安装。</p>
-        <p className="clean-selectable whitespace-pre-wrap break-words text-sm">{release.notes || '此版本暂无更新说明。'}</p>
-        {updates.message && <p role="alert">{updates.message}</p>}
-        <div className="flex flex-wrap items-center justify-end gap-2">
-          <Button size="sm" variant="ghost" disabled={Boolean(updates.busy)} onClick={() => void updates.run({ action: 'skip', version: release.version! })}>跳过此版本</Button>
-          <Button size="sm" variant="outline" disabled={Boolean(updates.busy)} onClick={() => void updates.run({ action: 'later', version: release.version! })}>稍后提醒</Button>
-          <Button asChild size="sm"><a href={release.url} target="_blank" rel="noopener noreferrer">{release.platform ? '下载 ' + release.platform + ' 版' : '查看发布页'}</a></Button>
-        </div>
+      <AnimatePresence initial={false}>{updates.open && release?.version && <CleanDialog title={t('发现新版本 ', 'New version ') + release.version}
+        onClose={() => updates.setOpen(false)} busy={updateBusy} returnTo={updates.returnTo.current}
+        footer={<footer className="clean-update-footer shrink-0 overflow-y-auto border-t border-border px-4 py-3 sm:px-6">
+          {updates.message && <p role="alert" className="mb-2 text-sm">{localizedMessage(updates.message)}</p>}
+          {updates.handoff === 'failed' && <div role="alert" className="mb-2 text-sm">
+            {t('未能确认浏览器已打开。请先检查下载记录，必要时复制链接。', 'Could not confirm the browser opened. Check downloads before copying the link.')}
+            <p className="clean-selectable text-xs text-muted-foreground wrap-anywhere">{release.url}</p>
+          </div>}
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <Button size="sm" variant="ghost" disabled={updateBusy} onClick={() => void updates.run({ action: 'skip', version: release.version! })}>{t("跳过此版本", 'Skip this version')}</Button>
+            <Button size="sm" variant="outline" disabled={updateBusy} onClick={() => void updates.run({ action: 'later', version: release.version! })}>{t("稍后提醒", 'Remind me later')}</Button>
+            {updates.desktop
+              ? <Button size="sm" className="max-sm:w-full" disabled={updateBusy || updates.handoff === 'sent'} onClick={updates.openUpdate}>
+                {updates.handoff === 'sent' ? t('已交给浏览器', 'Sent to browser') : updates.handoff === 'opening' ? t('正在打开…', 'Opening…') : updateLabel}
+              </Button>
+              : <Button asChild size="sm" className="box-border max-sm:w-full"><a href={release.url} target="_blank" rel="noopener noreferrer">{updateLabel}</a></Button>}
+          </div>
+        </footer>}>
+        <p className="min-w-0 text-sm text-muted-foreground">{t("当前版本", 'Current version')} {release.current} {t('· 下载后请手动安装。', '· Install manually after downloading.')}</p>
+        <CleanMarkdown release className="clean-selectable clean-update-notes min-w-0 text-sm leading-6" content={release.notes || t('此版本暂无更新说明。', 'No release notes available.')} />
       </CleanDialog>}</AnimatePresence>
       {guide && <PlatformGuide request={guide} health={health} close={() => setGuide(null)} />}
-      {manualSource && <CleanDialog title="未能打开系统默认浏览器" compact onClose={() => setManualSource(undefined)}>
-        <Button asChild variant="outline"><a href={manualSource} target="_blank" rel="noopener noreferrer">在当前浏览器打开原链接 ↗</a></Button>
+      {manualSource && <CleanDialog title={t("未能打开系统默认浏览器", 'Could not open your default browser')} compact onClose={() => setManualSource(undefined)}>
+        <Button asChild variant="outline"><a href={manualSource} target="_blank" rel="noopener noreferrer">{t("在当前浏览器打开原链接 ↗", 'Open link in this browser ↗')}</a></Button>
       </CleanDialog>}
       {retryUrl && <RetryDownloadDialog key={retryUrl} url={retryUrl} download={actions.download} close={() => setRetryUrl(null)} />}
       <AnimatePresence initial={false}>{searchOpen && <CleanSearchDialog
@@ -567,7 +615,7 @@ export function CleanApp() {
         onClose={() => setAnalyzeBookmark(null)}
         notify={notify}
       />}</AnimatePresence>
-      {createPortal(<section className="clean-notices" aria-label="通知"
+      {createPortal(<section className="clean-notices" aria-label={t("通知", 'Notifications')}
         onFocusCapture={event => {
           if (event.relatedTarget instanceof HTMLElement && !event.currentTarget.contains(event.relatedTarget)) {
             returnFocus.current = event.relatedTarget;
@@ -578,7 +626,7 @@ export function CleanApp() {
         onKeyDown={event => {
           if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); dismissNotice(); }
         }}>
-        {notice && <HaloPolishedNotification title={notice.message} messageKey={String(notice.id)}
+        {notice && <HaloPolishedNotification title={localizedMessage(notice.message)} messageKey={String(notice.id)}
           politeness={notice.kind === 'error' ? 'alert' : 'status'}
           rimVariant={notice.kind === 'error' ? 'destructive' : notice.kind === 'success' ? 'success' : 'default'}
           onDismiss={dismissNotice} />}

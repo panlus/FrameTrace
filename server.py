@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 import webbrowser
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from html.parser import HTMLParser
 from pathlib import Path
@@ -52,9 +53,9 @@ from frametrace.pipeline import PipelineError, PipelineManager
 from frametrace.preprocess import PreprocessError, PreprocessManager
 from frametrace.settings import SettingsError, SettingsStore, local_directory, windows_directory
 from frametrace.sources import SOURCES, SourceError, parse_video_url
-from frametrace.storage import LibraryStore
+from frametrace.storage import LibraryOrderConflict, LibraryStore
 from frametrace.thumbnails import FakeIPOnly, ThumbnailCache, ThumbnailError, _image_type, browser_thumbnail_url
-from frametrace.tools import Resolver, ToolError, find_yt_dlp
+from frametrace.tools import Resolver, ToolError, discovery_failure, discovery_success, find_yt_dlp
 from frametrace.transcribe import TranscribeError, TranscribeManager
 
 WORKSPACE = Path(__file__).resolve().parent
@@ -148,6 +149,11 @@ def _open_source(url: str) -> None:
     if (url != url.strip() or re.search(r'["<>]|%(?:00|0a|0d|22)', url, re.I)
             or not re.fullmatch(r"[A-Za-z0-9.-]+(?::(?:80|443))?", urlsplit(url).netloc)):
         raise SourceError("原作链接格式无效。")
+    _open_in_browser(url)
+
+
+def _open_in_browser(url: str) -> None:
+    """Only for a validated source or a locally derived GitHub release link."""
     try:
         if sys.platform == "win32":
             os.startfile(url)
@@ -187,6 +193,8 @@ class FrameTraceServer(ThreadingHTTPServer):
 
     def __init__(self, port: int, data_dir: Path, tool_path, ui: str = "auto"):
         self.workspace = WORKSPACE
+        # Release packages ship compiled assets only. Keep the updater version numeric.
+        self.source_build = (self.workspace / "react-ui/src/clean/CleanApp.tsx").is_file()
         self.data_dir = Path(data_dir).resolve()
         self.data_id = hashlib.sha256(str(self.data_dir).casefold().encode("utf-8")).hexdigest()[:16]
         self.stop_token: str | None = None
@@ -207,10 +215,14 @@ class FrameTraceServer(ThreadingHTTPServer):
         try:
             configured = self.settings.get()["settings"]
             self.apply_download_directory(configured["download_directory"], ignore_invalid=True)
-            self.downloads.set_quality(configured["download_quality"])
+            self.downloads.set_preferences(configured["download_quality"], configured["download_format"])
         except (SettingsError, ValueError, OSError):
             pass
         self._coord_lock = threading.RLock()
+        self._order_idle = threading.Condition()
+        self._reading_orders = 0
+        self._active_orders = 0
+        self._orders_closing = False
         self.preprocess = PreprocessManager(data_dir / "analysis", self.store, state)
         self.transcribe = TranscribeManager(data_dir, self.store, state)
         self.analyzer = AnalyzeManager(self.store, self.ai_providers)
@@ -249,7 +261,38 @@ class FrameTraceServer(ThreadingHTTPServer):
         self.downloads.set_directory(resolved)
         return resolved
 
+    @contextmanager
+    def order_write(self, read_body):
+        # Track only order uploads. Promote the request before dropping its
+        # reader count so shutdown can never miss a write between the two.
+        with self._order_idle:
+            self._reading_orders += 1
+        try:
+            data = read_body(limit_kb=2048)
+            with self._order_idle:
+                if self._orders_closing:
+                    raise APIError(503, "closing", "帧迹正在退出，暂时无法保存排序。")
+                self._active_orders += 1
+        finally:
+            with self._order_idle:
+                self._reading_orders -= 1
+                if not self._reading_orders:
+                    self._order_idle.notify_all()
+        try:
+            yield data
+        finally:
+            with self._order_idle:
+                self._active_orders -= 1
+                if not self._active_orders:
+                    self._order_idle.notify_all()
+
     def server_close(self):
+        with self._order_idle:
+            # The listener has stopped. Give all in-flight bodies one shared
+            # grace period, never the SQLite wait budget or a per-client delay.
+            if self._reading_orders:
+                self._order_idle.wait_for(lambda: self._reading_orders == 0, timeout=1.0)
+            self._orders_closing = True
         self.local_ai.close()
         self.pipeline.close()
         self.analyzer.close()
@@ -257,6 +300,10 @@ class FrameTraceServer(ThreadingHTTPServer):
         self.preprocess.close()
         self.downloads.close()
         super().server_close()
+        # Allow SQLite's 10-second busy timeout plus time for the commit and reply.
+        with self._order_idle:
+            if not self._order_idle.wait_for(lambda: self._active_orders == 0, timeout=11):
+                print("退出时仍有排序未保存。", file=sys.stderr)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -311,7 +358,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get("Sec-Fetch-Site", "") == "cross-site":
                 raise APIError(403, "cross_site", "已拒绝跨站请求。")
 
-    def _body(self) -> dict:
+    def _body(self, *, limit_kb: int = 128) -> dict:
         if self.headers.get("Transfer-Encoding"):
             raise APIError(400, "invalid_body", "不支持分块请求。")
         if self.headers.get_content_type() != "application/json":
@@ -323,7 +370,7 @@ class Handler(BaseHTTPRequestHandler):
             length = int(lengths[0])
         except ValueError as exc:
             raise APIError(400, "content_length", "内容长度无效。") from exc
-        if not 0 <= length <= 131072:
+        if not 0 <= length <= limit_kb * 1024:
             # Windows can reset the connection when unread upload bytes remain at
             # close, hiding the 413 from a client that is still sending. Discard a
             # bounded amount without parsing or allocating the oversized payload.
@@ -343,7 +390,7 @@ class Handler(BaseHTTPRequestHandler):
                 pass
             finally:
                 self.connection.settimeout(previous_timeout)
-            raise APIError(413, "body_too_large", "请求内容超过 128 KB 限制。")
+            raise APIError(413, "body_too_large", f"请求内容超过 {limit_kb} KB 限制。")
         payload = self.rfile.read(length)
         if len(payload) != length:
             raise APIError(400, "invalid_body", "请求内容不完整。")
@@ -417,8 +464,10 @@ class Handler(BaseHTTPRequestHandler):
             ai_configured = self.server.ai_providers.has_any()
             has_reports = bool(self.server.store.list_reports())
             self._json({"ok": True, "app": "FrameTrace", "version": __version__, "data_id": self.server.data_id,
+                        "source_build": self.server.source_build,
                         "metadata_setup": None if available else "请从原 DMG 重新安装完整的 FrameTrace.app。" if bundled_mac else "Vimeo 公开视频信息可尝试公开元数据回退，无需 yt-dlp；其他元数据解析在 Windows 可运行项目根目录 setup-yt-dlp.cmd（macOS 可运行 brew install yt-dlp），然后重启 FrameTrace，无需 ffmpeg。公开元数据不代表可以下载。",
-                        "capabilities": {**({"mac_app": True} if bundled_mac else {}), "yt_dlp": available, "metadata_resolution": available, "vimeo_public_metadata": True, "cobalt": cobalt_ready, "douyin_api": douyin_ready,
+                        "capabilities": {"download_sources": sorted(self.server.downloads.available_sources()),
+                                         **({"mac_app": True} if bundled_mac else {}), "yt_dlp": available, "metadata_resolution": available, "vimeo_public_metadata": True, "cobalt": cobalt_ready, "douyin_api": douyin_ready,
                                          "douyin_guest": getattr(self.server.downloads.douyin_api, "guest", False) is True,
                                          "douyin_state": "started" if douyin_ready else self.server.resolver.douyin_state,
                                          "system": sys.platform, "download": available or cobalt_ready or douyin_ready, "cancel_download": True, "fts5": self.server.store.fts5, "fts5_trigram": self.server.store.fts5_trigram, "global_search": True, "export_markdown": exp_caps["export_markdown"], "export_pdf": exp_caps["export_pdf"], "ffmpeg": prep_caps["ffmpeg"], "scene_detect": prep_caps["scene_detect"], "pyscenedetect": prep_caps["pyscenedetect"], "transnetv2": prep_caps["transnetv2"], "preprocess": prep_caps["preprocess"], "faster_whisper": tr_caps["faster_whisper"], "vocal_separation": tr_caps["vocal_separation"], "transcribe": tr_caps["transcribe"], "ai_providers": True, "ai_providers_configured": ai_configured, "multi_model_reports": True, "analysis": bool(prep_caps["preprocess"] and ai_configured), "folders": True, "tags": True, "persistent_downloads": True, "settings": True, "report_demo": True, "reports": has_reports}})
@@ -439,16 +488,24 @@ class Handler(BaseHTTPRequestHandler):
                     raise APIError(503, exc.code, str(exc)) from None
                 self._json({"has_field": status.get("has_uifid") is True,
                             "unreadable": status.get("cookie_unreadable") is True})
-        elif method == "POST" and path == "/api/system/open-source":
+        elif method == "POST" and path in ("/api/system/open-source", "/api/system/open-update"):
             if (not self.server.window_id
                     or self.headers.get_all("Origin") != ["http://" + self.headers["Host"].lower()]
                     or self.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin"
                     or self.headers.get_all("X-FrameTrace-Desktop") != [self.server.window_id]):
                 raise APIError(403, "forbidden", "请从帧迹桌面窗口打开。")
             body = self._body()
-            if query or set(body) != {"url"}:
-                raise APIError(400, "invalid_input", "请提供单个原作链接。")
-            _open_source(body["url"])
+            if path == "/api/system/open-update":
+                # The UI identifies the displayed release. Never accept a URL from it.
+                release = self.server.updates.status()
+                if (query or release["status"] != "available" or not release.get("url")
+                        or body != {"version": release["version"]}):
+                    raise APIError(400, "invalid_input", "请重新检查更新。")
+                _open_in_browser(release["url"])
+            else:
+                if query or set(body) != {"url"}:
+                    raise APIError(400, "invalid_input", "请提供单个原作链接。")
+                _open_source(body["url"])
             self._json({"ok": True})
         elif method == "POST" and path == "/api/system/activate":
             provided = self.headers.get("X-FrameTrace-Activate", "")
@@ -552,8 +609,9 @@ class Handler(BaseHTTPRequestHandler):
             updated = self.server.settings.update(body)
             if isinstance(body, dict) and "download_directory" in body:
                 self.server.apply_download_directory(updated["settings"]["download_directory"])
-            if isinstance(body, dict) and "download_quality" in body:
-                self.server.downloads.set_quality(updated["settings"]["download_quality"])
+            if isinstance(body, dict) and ("download_quality" in body or "download_format" in body):
+                preferences = updated["settings"]
+                self.server.downloads.set_preferences(preferences["download_quality"], preferences["download_format"])
             self._json(updated)
         elif method == "POST" and path in ("/api/system/pick-directory", "/api/system/pick-media-file"):
             if query:
@@ -576,7 +634,18 @@ class Handler(BaseHTTPRequestHandler):
                 raise APIError(500, "dialog_failed", str(exc)) from None
             self._json({"cancelled": chosen is None, "path": chosen})
         elif method == "GET" and path == "/api/library":
-            self._json(self.server.store.list(query.get("q", [""])[0], query.get("source", ["all"])[0], query.get("folder", ["all"])[0], query.get("tag", [""])[0]))
+            result = self.server.store.list(query.get("q", [""])[0], query.get("source", ["all"])[0],
+                                            query.get("folder", ["all"])[0], query.get("tag", [""])[0])
+            self._json({**result, "data_id": self.server.data_id})
+        elif method == "POST" and path == "/api/library/order":
+            try:
+                with self.server.order_write(self._body) as data:
+                    self._json(self.server.store.set_library_order(data))
+            except LibraryOrderConflict as exc:
+                raise APIError(409, "order_conflict", "收藏或顺序已变化，请刷新资料库后重试。") from exc
+            except ConnectionAbortedError:
+                # A browser may already be gone when Windows delivers the reply.
+                return
         elif method == "GET" and path == "/api/search":
             unknown_keys = set(query) - {"q", "scope", "bookmark_id", "limit"}
             if unknown_keys:
@@ -621,7 +690,8 @@ class Handler(BaseHTTPRequestHandler):
             source = query.get("source", ["youtube"])[0]
             if source not in SOURCES:
                 raise SourceError("未知视频平台。")
-            result = self.server.resolver.discover(query.get("q", [""])[0], source)
+            result = self.server.resolver.discover(query.get("q", [""])[0], source,
+                                                   download_sources=self.server.downloads.available_sources())
             saved = {item["url"]: item for item in self.server.store.list()["items"]}
             for item in result.get("items", []):
                 bookmark = saved.get(item["url"])
@@ -651,11 +721,18 @@ class Handler(BaseHTTPRequestHandler):
                 status = {"tool_missing": 503, "timed_out": 504, "unsupported_url": 422,
                           "cookie_missing": 503, "cookie_invalid": 503, "cookie_unreadable": 503, "douyin_missing": 503,
                           "douyin_start_failed": 503, "douyin_disabled": 503}.get(exc.code, 502)
-                raise APIError(status, exc.code, str(exc)) from exc
+                # Rechecking a saved link must give Discover the same verdict as a fresh lookup.
+                verdict = discovery_failure({"url": saved["url"], "source": saved["source"]}, exc,
+                                            self.server.downloads.available_sources())
+                self._json({"error": {"code": exc.code, "message": str(exc)},
+                            "discovery": {key: verdict[key] for key in ("status", "error_code", "message", "can_download")}},
+                           status)
+                return
             item = self.server.store.enrich(item_id, metadata)
             if item is None:
                 raise APIError(404, "not_found", "解析期间此收藏已被删除。")
-            self._json({"item": item, "missing_fields": metadata.get("missing_fields", [])})
+            verdict = discovery_success(saved["source"], metadata, self.server.downloads.available_sources())
+            self._json({"item": item, "missing_fields": metadata.get("missing_fields", []), "discovery": verdict})
         elif method == "POST" and (match := re.fullmatch(r"/api/library/([1-9][0-9]{0,15})/relink", path)):
             if query:
                 raise APIError(400, "invalid_input", "重新关联文件不接受查询参数。")

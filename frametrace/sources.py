@@ -21,7 +21,7 @@ HOSTS = {
 POST_ROUTES = {
     "instagram": ("www.instagram.com", r"/(?:p|reel|tv)/[A-Za-z0-9_-]+"),
     "tiktok": ("www.tiktok.com", r"/@[A-Za-z0-9._-]+/video/[0-9]+"),
-    "x": ("x.com", r"/(?:[A-Za-z0-9_]+|i/web)/status/[0-9]+"),
+    "x": ("x.com", r"/(?:[A-Za-z0-9_]+|i/web)/status/([0-9]{1,20})(?:/video/([1-9][0-9]{0,3}))?"),
     "pinterest": ("www.pinterest.com", r"/pin/[0-9]+"),
     "reddit": ("www.reddit.com", r"/(?:comments/[a-z0-9]+|(?:r|user)/[A-Za-z0-9_-]+/comments/[a-z0-9]+(?:/[A-Za-z0-9_-]+)?)"),
 }
@@ -33,6 +33,22 @@ SOURCES += tuple(POST_ROUTES)
 
 class SourceError(ValueError):
     """An input cannot be used as a supported public video URL."""
+
+
+def x_post_parts(url: str) -> tuple[str | None, int | None]:
+    """X numbers media from 1 in the original post, including photos."""
+    try:
+        parts = urlsplit(url)
+        if (parts.scheme not in ("http", "https") or parts.username is not None
+                or parts.hostname not in ("x.com", "www.x.com", "twitter.com", "www.twitter.com")
+                or parts.port not in (None, 80, 443)):
+            return None, None
+        match = re.fullmatch(POST_ROUTES["x"][1], parts.path.rstrip("/"))
+    except ValueError:
+        return None, None
+    if not match:
+        return None, None
+    return match[1], int(match[2]) if match[2] else None
 
 
 def _source_for_host(host: str) -> str:
@@ -135,6 +151,8 @@ def parse_video_url(value: str) -> dict:
         if host == "v.redd.it":
             canonical, pattern = host, r"/[a-z0-9]+"
         if host not in allowed or not re.fullmatch(pattern, path):
+            if source == "x" and host in allowed and re.search(r"/status/[0-9]+/video(?:/|$)", path):
+                raise SourceError("视频序号无效，请从原帖重新复制视频链接。")
             raise SourceError("请使用完整的公开帖子或原生视频链接。")
         normalized = "https://" + canonical + path
     return {

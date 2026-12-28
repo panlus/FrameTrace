@@ -184,7 +184,7 @@ class LocalApiTests(unittest.TestCase):
 
     def test_v06_health_and_all_javascript_modules(self):
         health = self.request("GET", "/api/health")[2]
-        self.assertEqual(health["version"], "1.1.7")
+        self.assertEqual(health["version"], "1.2.0")
         self.assertTrue(health["capabilities"]["tags"])
         self.assertTrue(health["capabilities"]["folders"])
         self.assertTrue(health["capabilities"]["persistent_downloads"])

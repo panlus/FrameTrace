@@ -703,7 +703,8 @@ export default function ShapeGrid({
       const s = settingsRef.current;
       const dt = state.last ? Math.min(0.05, (now - state.last) / 1000) : 1 / 60;
       state.last = now;
-      resize();
+      // ResizeObserver and settings changes already update the canvas size.
+      // Reading clientWidth here can force a layout in every animation frame.
       if (!state.started) {
         state.started = true;
         state.startedAt = state.time;
@@ -833,7 +834,8 @@ export default function ShapeGrid({
 
   useEffect(() => {
     engineRef.current?.redraw();
-  });
+  }, [shape, cellSize, lineWidth, direction, speed, lineColor, hoverColor, hoverFillColor,
+    fillOpacity, rainbow, tiltX, tiltY, radius, trail, glow, twinkle, clickCascade, intro, paused, dpr]);
 
   const mask = fadeMask(clamp(fade, 0, 1));
 

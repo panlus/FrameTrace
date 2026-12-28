@@ -14,9 +14,12 @@
   },
   "dependencies": {
     "@base-ui/react": "1.9.0",
+    "@dnd-kit/dom": "0.5.4",
+    "@dnd-kit/react": "0.5.4",
     "@hugeicons/core-free-icons": "^4.3.5",
     "@hugeicons/react": "^1.1.10",
     "@radix-ui/themes": "3.3.0",
+    "@tanstack/react-virtual": "3.15.4",
     "border-beam": "1.4.1",
     "class-variance-authority": "^0.7.1",
     "clsx": "2.1.1",

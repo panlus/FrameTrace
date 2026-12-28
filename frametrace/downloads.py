@@ -18,11 +18,12 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
+from .download_format import CONVERSION_ERROR, LOCAL_INPUT, editing_copy
 from .download_files import checked_path, media_file, publish_media, safe_basename
 from .cobalt import CobaltFetchError, CobaltImage, CompatibilityError
 from .sources import POST_ROUTES, parse_video_url
 from .mac_app import ROOT, is_bundle, user_workspace
-from .tools import Resolver, ToolError, douyin_unavailable, _mana_video_data, _mana_video_id, _post_identity, _xhs_note_id, _xhs_page_data
+from .tools import Resolver, ToolError, YTDLP_DOWNLOAD_SOURCES, douyin_unavailable, _mana_video_data, _mana_video_id, _post_identity, _xhs_note_id, _xhs_page_data
 
 
 PROGRESSIVE_FORMAT = "best[ext=mp4]/best"
@@ -393,15 +394,21 @@ def vimeo_player_retry(url: str, stderr: str) -> bool:
         errors[0], re.I))
 
 
-def _probe_av(file: Path, ffmpeg: Path, media_info=None, *, allow_video_only: bool = False) -> bool:
+def _probe_av(file: Path, ffmpeg: Path, media_info=None, *, allow_video_only: bool = False,
+              sample_video: bool = False) -> bool:
     probe = ffmpeg.with_name("ffprobe" + ffmpeg.suffix)
     if not probe.is_file():
         return False
     try:
+        # A still AVIF can look like an ordinary AV1 track in an MP4 container.
+        # Sample only the first few video packets, never decode the whole clip.
+        sample = ["-read_intervals", "%+#8", "-count_frames"] if sample_video else []
+        if sample_video and allow_video_only:
+            sample.extend(["-select_streams", "V"])
         result = subprocess.run(
-            [str(probe), "-v", "error", "-protocol_whitelist", "file",
-             "-format_whitelist", "mov,matroska,webm,flv,avi,ogg,mpegts",
-             "-show_entries", "stream=codec_type,codec_name:stream_disposition=attached_pic:format=duration,format_name:format_tags=title,artist",
+            [str(probe), "-v", "error", *LOCAL_INPUT,
+             *sample, "-show_entries", "stream=codec_type,codec_name,nb_read_frames:stream_disposition=attached_pic:"
+             "format=duration,format_name:format_tags=title,artist",
              "-of", "json", str(file)], capture_output=True, timeout=20, check=True,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         document = json.loads(result.stdout)
@@ -410,19 +417,24 @@ def _probe_av(file: Path, ffmpeg: Path, media_info=None, *, allow_video_only: bo
             media_info.update(document.get("format") or {})
         if not isinstance(streams, list):
             return False
-        kinds = {s.get("codec_type") for s in streams if isinstance(s, dict)
+        valid = [s for s in streams if isinstance(s, dict)
                  and s.get("codec_name") not in (None, "", "unknown", "none")
-                 and isinstance(s.get("disposition"), dict) and not s["disposition"].get("attached_pic")}
+                 and isinstance(s.get("disposition"), dict) and not s["disposition"].get("attached_pic")]
+        kinds = {s.get("codec_type") for s in valid}
         if media_info is not None:
             media_info["has_video"] = "video" in kinds
+        if sample_video and not any(s.get("codec_type") == "video" and int(s.get("nb_read_frames") or 0) >= 2
+                                    for s in valid):
+            return False
         return ("video" in kinds) if allow_video_only else ({"video", "audio"} <= kinds)
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         return False
 
 
-def final_media(stdout: str, target: Path, ffmpeg: Path | None, media_info=None, *, allow_video_only: bool = False, require_probe: bool = False,
-                instagram_id: str | None = None) -> list[Path]:
-    """Require after_move evidence plus A/V selection; this is not a decode test."""
+def final_media(stdout: str, target: Path, ffmpeg: Path | None, media_info=None, *, allow_video_only: bool = False,
+                require_probe: bool = False, instagram_id: str | None = None, sample_video: bool = False,
+                bilibili: bool = False) -> list[Path]:
+    """Require after_move evidence and validate the selected streams before publication."""
     lines = [line[len(RESULT_PREFIX):] for line in stdout.splitlines() if line.startswith(RESULT_PREFIX)]
     if len(lines) != 1:
         return []
@@ -444,10 +456,17 @@ def final_media(stdout: str, target: Path, ffmpeg: Path | None, media_info=None,
         file = Path(info["filepath"])
         if not file.is_absolute() or file.parent != target or not media_file(file):
             return []
-        if require_probe or not has_codec("vcodec") or not has_codec("acodec"):
+        # Bilibili can return a silent DASH track without declaring acodec.
+        # Never relax validation for a declared audio stream or an incomplete merge.
+        if bilibili and not info.get("requested_formats") and info.get("acodec") is None and has_codec("vcodec"):
+            allow_video_only = sample_video = True
+        if require_probe or sample_video or not has_codec("vcodec") or not has_codec("acodec"):
             if not ffmpeg or list(target.iterdir()) != [file]:
                 return []
-            probed = _probe_av(file, ffmpeg, media_info, allow_video_only=True) if allow_video_only else _probe_av(file, ffmpeg, media_info)
+            if sample_video or allow_video_only:
+                probed = _probe_av(file, ffmpeg, media_info, allow_video_only=allow_video_only, sample_video=sample_video)
+            else:
+                probed = _probe_av(file, ffmpeg, media_info)
             if not probed:
                 return []
         return [file]
@@ -476,6 +495,7 @@ class DownloadManager:
         self._default_directory = self.directory
         self.staging = self.directory.parent / ".frametrace-download-staging"
         self.quality = "best"
+        self.download_format = "original"  # Direct callers without a settings store preserve streams.
         self.executable = executable
         self.cobalt = None
         self.douyin_api = None
@@ -503,10 +523,17 @@ class DownloadManager:
             return self.directory
 
     def set_quality(self, quality: str) -> str:
+        return self.set_preferences(quality)
+
+    def set_preferences(self, quality: str, download_format: str | None = None) -> str:
+        if download_format is not None and download_format not in ("original", "editing_mp4"):
+            raise ValueError("下载格式必须是原始音视频流或剪辑兼容 MP4。")
         if not isinstance(quality, str) or quality not in DOWNLOAD_QUALITIES:
             raise ValueError("下载画质必须是 best、1080p、720p 或 480p。")
         with self._lock:
             self.quality = quality
+            if download_format is not None:
+                self.download_format = download_format
             return self.quality
 
     def _cobalt_archive(self, url, filenames, media):
@@ -698,6 +725,22 @@ class DownloadManager:
             return next((item for item in self.store.list_downloads() if item["id"] == task_id), None)
         return None
 
+    def available_sources(self) -> set[str]:
+        """Routes that can start locally. Platform access is checked by the task."""
+        def ready(client):
+            process = getattr(client, "process", None)
+            return bool(client) and (process is None or process.poll() is None)
+
+        sources = set(YTDLP_DOWNLOAD_SOURCES) if self.executable else set()
+        ffmpeg = find_ffmpeg()
+        if ffmpeg and ffmpeg.with_name("ffprobe" + ffmpeg.suffix).is_file():
+            sources.add("mana")
+            if ready(self.douyin_api):
+                sources.add("douyin")
+            if ready(self.cobalt):
+                sources.update((*POST_ROUTES, "vimeo"))
+        return sources
+
     def start(self, url: str, browser_cookies=None) -> dict:
         video = parse_video_url(url)
         if browser_cookies is not None:
@@ -753,6 +796,7 @@ class DownloadManager:
                     if key not in self._workers and item["status"] in ("completed", "failed", "cancelled"):
                         del self._tasks[key]
                         break
+            task.update(download_quality=self.quality, download_format=self.download_format)
             self._tasks[task_id] = task
             worker = threading.Thread(target=self._run, args=(task_id, browser_cookies), daemon=True, name="download-" + task_id[:8])
             self._workers[task_id] = worker
@@ -823,9 +867,14 @@ class DownloadManager:
                 **{key: None for key in PROGRESS_KEYS if key != "phase"}, "phase": phase}
             task.update(values)
 
-    def _wait(self, task_id, process):
+    def _wait(self, task_id, process, output=None):
+        written = 0
         while True:
+            size = output.stat().st_size if output is not None and output.is_file() else 0
             with self._lock:
+                if size > written:
+                    written = size
+                    self._watchdogs[task_id].active = self._clock()
                 if self._closing: raise ToolError("服务已停止，下载已终止。可能留下 .part 文件。")
                 self._check_cancelled(task_id)
                 reason = self._watchdogs[task_id].expired(self._clock())
@@ -896,13 +945,45 @@ class DownloadManager:
                 self._processes.pop(task_id, None)
                 self._watchdogs.pop(task_id, None)
 
+    def _convert(self, task_id, args, output, phase, started):
+        message = "正在转码…" if phase == "transcoding" else "正在封装…"
+        self._update(task_id, phase=phase, message=message)
+        process = None
+        try:
+            with self._lock:
+                self._check_cancelled(task_id)
+                if self._closing:
+                    raise ToolError("服务已停止，下载已终止。")
+                checked_path(output)
+                process = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                           stderr=subprocess.DEVNULL, shell=False,
+                                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                self._processes[task_id] = process
+                watch = self._watchdogs[task_id] = DownloadWatchdog(started)
+                watch.observe("processing", {}, self._clock())
+            self._wait(task_id, process, output)
+            if process.returncode:
+                raise ToolError(CONVERSION_ERROR, "format_conversion")
+        except OSError:
+            raise ToolError(CONVERSION_ERROR, "format_conversion") from None
+        finally:
+            if process is not None:
+                stop_process(process, force=True)
+                with self._lock:
+                    self._processes.pop(task_id, None)
+                    self._watchdogs.pop(task_id, None)
+
     def _run(self, task_id: str, browser_cookies=None) -> None:
         with self._lock:
             run_directory = self.directory
             run_staging = self.staging
-            run_quality = self.quality
+            run_quality = self._tasks[task_id].get("download_quality", self.quality)
+            run_format = self._tasks[task_id].get("download_format", self.download_format)
+        task_started = self._clock()
+        format_files = []
         target = run_staging / task_id
         created = False
+        rejected_x = None
         source = None
         instagram_id = None
         try:
@@ -919,6 +1000,8 @@ class DownloadManager:
                 raise ToolError("下载目录不安全，任务已停止。")
             task = self.get(task_id)
             ffmpeg = find_ffmpeg()
+            if run_format == "editing_mp4" and (not ffmpeg or not ffmpeg.with_name("ffprobe" + ffmpeg.suffix).is_file()):
+                raise ToolError("剪辑兼容 MP4 需要 FFmpeg 和 FFprobe，请检查下载组件或改用原始音视频流。", "format_unavailable")
             self._update(task_id, status="running", message=("本次使用浏览器登录状态下载；" if browser_cookies else "") + f"正在下载，完成后文件会保存到 {run_directory}。")
             source = parse_video_url(task["url"])["source"]
             filenames = []
@@ -1055,7 +1138,7 @@ class DownloadManager:
                         self._update(task_id, **{key: None for key in PROGRESS_KEYS if key != "phase"}, phase="preparing")
                         player = "https://player.vimeo.com/video/" + task["url"].rsplit("/", 1)[1]
                         code, _stdout, stderr, diagnostic = self._attempt(task_id, target, [*args[:-1], player], started, None, fallback=True)
-            self._update(task_id, **{key: None for key in PROGRESS_KEYS if key != "phase"}, phase="finalizing")
+            self._update(task_id, **{key: None for key in PROGRESS_KEYS if key != "phase"}, phase="processing")
             if self._closing:
                 raise ToolError("服务已停止，下载已终止。可能留下 .part 文件。")
             if code != 0:
@@ -1066,7 +1149,11 @@ class DownloadManager:
                         stderr, re.I | re.M):
                     raise ToolError("此帖没有可下载的视频流。", "no_video")
                 raise ToolError(download_error(diagnostic, task["url"], ffmpeg))
-            if mana_file or xhs_origin:
+            if cobalt_file and source == "x":
+                files = final_media(_stdout, target, ffmpeg, media_info, allow_video_only=True, sample_video=True)
+            elif source == "bilibili":
+                files = final_media(_stdout, target, ffmpeg, media_info, bilibili=True)
+            elif mana_file or xhs_origin:
                 files = final_media(_stdout, target, ffmpeg, media_info, allow_video_only=True)
             elif instagram_id:
                 files = final_media(_stdout, target, ffmpeg, media_info, require_probe=True, instagram_id=instagram_id)
@@ -1080,6 +1167,11 @@ class DownloadManager:
                     raise ToolError("MANA 媒体未通过 FFprobe 视频流校验。")
                 if douyin_file:
                     raise ToolError("抖音媒体未通过 FFprobe 音视频双流校验。")
+                if cobalt_file and source == "x":
+                    rejected_x = cobalt_file
+                    if media_info.get("has_video") is False:
+                        raise ToolError("此帖未返回可下载的视频。", "no_video")
+                    raise ToolError("X 媒体未通过 FFprobe 视频流校验。", "unknown_media")
                 if cobalt_file or instagram_id:
                     if media_info.get("has_video") is False:
                         raise ToolError("此帖没有可下载的视频流。", "no_video")
@@ -1110,6 +1202,15 @@ class DownloadManager:
                     xhs_author = (saved_xhs["author"] if saved_xhs and saved_xhs["verified"] and saved_xhs.get("author") else None) or xhs_meta.get("author")
                     info = {**info, "title": xhs_title, "uploader": xhs_author}
                 self._ytdlp_archive(task["url"], info, media_info)
+            if run_format == "editing_mp4":
+                format_files.append(files[0])
+
+                def convert(args, output, phase):
+                    format_files.append(output)
+                    self._convert(task_id, args, output, phase, task_started)
+
+                files[0] = editing_copy(files[0], ffmpeg, convert)
+            self._update(task_id, phase="finalizing", message="正在保存文件…")
             # Commit and publish under the same shutdown lock: close() cannot mark a
             # task failed while its success record is being written.
             with self._lock:
@@ -1138,9 +1239,14 @@ class DownloadManager:
                     checked_path(target)
                     with self._lock:
                         status = self._tasks[task_id]["status"]
-                    if status == "cancelling" or (source == "instagram" and status == "failed"):
+                    for entry in format_files:
+                        if entry.parent == target and checked_path(entry).is_file():
+                            entry.unlink()
+                    if status == "cancelling" or (source == "instagram" and status == "failed") or rejected_x:
                         # Only direct, regular outputs of this worker in its fresh private directory.
                         for entry in target.iterdir():
+                            if rejected_x and entry != rejected_x:
+                                continue
                             checked_path(entry)
                             if entry.is_file() and entry.name.startswith("media."):
                                 entry.unlink()

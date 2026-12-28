@@ -140,6 +140,10 @@ def _escape_like(term: str) -> str:
     return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
+class LibraryOrderConflict(ValueError):
+    """The client ordered a stale snapshot of a collection."""
+
+
 class LibraryStore:
     SCHEMA_VERSION = 12
 
@@ -370,7 +374,74 @@ class LibraryStore:
                 for bid, in db.execute("SELECT DISTINCT bookmark_id FROM analysis_reports").fetchall():
                     self._freeze_legacy_reports(db, bid, upgrade=True)
                 db.execute("PRAGMA user_version=12")
+            self._ensure_library_order(db)
             self._ensure_fts(db)
+
+    @staticmethod
+    def _ensure_library_order(db):
+        # Additive to schema 12. Membership changes from another running instance
+        # must also update both orders, including SET NULL when removing a folder.
+        db.execute("""CREATE TABLE IF NOT EXISTS library_positions (
+            bookmark_id INTEGER NOT NULL REFERENCES bookmarks(id) ON DELETE CASCADE,
+            scope TEXT NOT NULL, position INTEGER NOT NULL,
+            PRIMARY KEY(bookmark_id, scope)) WITHOUT ROWID""")
+        db.execute("CREATE INDEX IF NOT EXISTS library_scope ON library_positions(scope, position)")
+        db.execute("""CREATE TABLE IF NOT EXISTS library_undo (
+            scope TEXT PRIMARY KEY, ids TEXT NOT NULL)""")
+        db.execute("""CREATE TABLE IF NOT EXISTS library_revisions (
+            scope TEXT PRIMARY KEY, revision INTEGER NOT NULL CHECK(revision >= 0))""")
+        db.execute("""CREATE TRIGGER IF NOT EXISTS library_drop_folder AFTER DELETE ON folders BEGIN
+            DELETE FROM library_revisions WHERE scope=CAST(old.id AS TEXT);
+            DELETE FROM library_undo WHERE scope=CAST(old.id AS TEXT);
+        END""")
+        for event, row in (("INSERT", "new"), ("DELETE", "old")):
+            db.execute(f"""CREATE TRIGGER IF NOT EXISTS library_undo_{event} AFTER {event} ON library_positions BEGIN
+                DELETE FROM library_undo WHERE scope={row}.scope;
+            END""")
+
+        # The same membership drives startup repair and reads. Only missing slots
+        # use Newest first, after all surviving manual positions in each scope.
+        db.execute("""CREATE VIEW IF NOT EXISTS library_members AS
+            SELECT id AS bookmark_id, 'all' AS scope, created_at FROM active_bookmarks
+            UNION ALL
+            SELECT b.id, COALESCE(CAST(f.id AS TEXT), 'unclassified'), b.created_at
+            FROM active_bookmarks b LEFT JOIN folders f ON f.id=b.folder_id""")
+        db.execute("""DELETE FROM library_positions AS p WHERE NOT EXISTS (
+            SELECT 1 FROM library_members m WHERE m.bookmark_id=p.bookmark_id AND m.scope=p.scope)""")
+        db.execute("""INSERT INTO library_positions
+            SELECT m.bookmark_id, m.scope,
+                COALESCE((SELECT MAX(position) FROM library_positions WHERE scope=m.scope), 0)
+                + ROW_NUMBER() OVER (PARTITION BY m.scope ORDER BY julianday(m.created_at) DESC, m.bookmark_id DESC)
+            FROM library_members m LEFT JOIN library_positions p USING(bookmark_id, scope)
+            WHERE p.bookmark_id IS NULL""")
+        for table in ("library_undo", "library_revisions"):
+            db.execute(f"""DELETE FROM {table} WHERE scope NOT IN ('all', 'unclassified')
+                AND scope NOT IN (SELECT CAST(id AS TEXT) FROM folders)""")
+
+        db.execute("""CREATE TRIGGER IF NOT EXISTS library_hide AFTER INSERT ON removed_bookmarks BEGIN
+            DELETE FROM library_positions WHERE bookmark_id=new.bookmark_id;
+        END""")
+        # Only insert active cards. Purging the last report of a hidden bookmark
+        # also deletes its removed_bookmarks row via CASCADE, without restoring it.
+        add_folder = """
+            INSERT INTO library_positions
+            SELECT b.id, COALESCE(CAST(b.folder_id AS TEXT), 'unclassified'),
+                (SELECT COALESCE(MIN(position), 0) - 1 FROM library_positions
+                 WHERE scope=COALESCE(CAST(b.folder_id AS TEXT), 'unclassified'))
+            FROM active_bookmarks AS b WHERE b.id={bid};"""
+        for name, event, bid in (("add", "INSERT ON bookmarks", "new.id"),
+                                 ("restore", "DELETE ON removed_bookmarks", "old.bookmark_id")):
+            db.execute(f"""CREATE TRIGGER IF NOT EXISTS library_{name} AFTER {event} BEGIN
+                INSERT INTO library_positions
+                SELECT id, 'all', (SELECT COALESCE(MIN(position), 0) - 1 FROM library_positions WHERE scope='all')
+                FROM active_bookmarks WHERE id={bid};
+                {add_folder.format(bid=bid)}
+            END""")
+        db.execute(f"""CREATE TRIGGER IF NOT EXISTS library_move AFTER UPDATE OF folder_id ON bookmarks
+            WHEN old.folder_id IS NOT new.folder_id BEGIN
+                DELETE FROM library_positions WHERE bookmark_id=new.id AND scope!='all';
+                {add_folder.format(bid="new.id")}
+            END""")
 
     def set_download_directory(self, download_directory: str | Path, *, startup: bool = False) -> Path:
         target = checked_path(Path(download_directory))
@@ -710,6 +781,85 @@ class LibraryStore:
         item["removal_counts"] = {key: stats[key] for key in ("shots", "frames", "segments")}
         return item
 
+    @staticmethod
+    def _library_orders(db):
+        undo = {row[0] for row in db.execute("SELECT scope FROM library_undo")}
+        revisions = dict(db.execute("SELECT scope, revision FROM library_revisions"))
+        scopes = ["all", "unclassified", *(str(row[0]) for row in db.execute("SELECT id FROM folders"))]
+        orders = {scope: {"ids": [], "can_undo": scope in undo, "revision": revisions.get(scope, 0)}
+                  for scope in scopes}
+        for scope, bid in db.execute("""SELECT m.scope, m.bookmark_id
+                FROM library_members m LEFT JOIN library_positions p USING(bookmark_id, scope)
+                ORDER BY m.scope, p.position IS NULL, p.position,
+                    CASE WHEN p.position IS NULL THEN julianday(m.created_at) END DESC, m.bookmark_id DESC"""):
+            orders[scope]["ids"].append(bid)
+        return orders
+
+    def set_library_order(self, data: dict) -> dict:
+        """Compare and change a complete, unfiltered scope in a single transaction."""
+        scope = data.get("folder")
+        undo = data.get("undo") is True
+        if (not isinstance(scope, str) or not re.fullmatch(r"all|unclassified|[1-9][0-9]{0,15}", scope)
+                or set(data) - {"revision"} != {"folder", "previous", "undo" if undo else "ids"}):
+            raise ValueError("请指定排序范围和完整的收藏顺序。")
+        expected = data.get("revision")
+        if "revision" in data and (type(expected) is not int or expected < 0):
+            raise ValueError("排序版本必须是非负整数。")
+
+        def checked_ids(ids):
+            if not isinstance(ids, list):
+                raise ValueError("收藏顺序必须是无重复的编号列表。")
+            members = {self._id(i, "收藏") for i in ids}
+            if len(members) != len(ids):
+                raise ValueError("收藏顺序必须是无重复的编号列表。")
+            return members
+
+        previous = data["previous"]
+        members = checked_ids(previous)
+        if not undo and checked_ids(data["ids"]) != members:
+            raise ValueError("排序不能增加或移除收藏。")
+
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if scope.isdigit() and not db.execute("SELECT 1 FROM folders WHERE id=?", (int(scope),)).fetchone():
+                raise LibraryOrderConflict
+            version = db.execute("SELECT revision FROM library_revisions WHERE scope=?", (scope,)).fetchone()
+            revision = version[0] if version else 0
+            if expected is not None and revision != expected:
+                raise LibraryOrderConflict
+            rows = db.execute("""SELECT bookmark_id, position FROM library_positions
+                WHERE scope=? ORDER BY position""", (scope,)).fetchall()
+            if [r[0] for r in rows] != previous:
+                raise LibraryOrderConflict
+            saved = db.execute("SELECT ids FROM library_undo WHERE scope=?", (scope,)).fetchone()
+            if undo:
+                if not saved:
+                    raise LibraryOrderConflict
+                ids = json.loads(saved[0])
+                if checked_ids(ids) != members:
+                    raise LibraryOrderConflict
+                db.execute("DELETE FROM library_undo WHERE scope=?", (scope,))
+                can_undo = False
+            else:
+                ids = data["ids"]
+                can_undo = saved is not None
+                if ids != previous:
+                    db.execute("INSERT OR REPLACE INTO library_undo VALUES (?,?)", (scope, json.dumps(previous)))
+                    can_undo = True
+                elif expected is None:
+                    return {"ids": ids, "can_undo": can_undo}
+            if ids != previous:
+                # Reuse existing slots and touch only displaced cards.
+                db.executemany("UPDATE library_positions SET position=? WHERE bookmark_id=? AND scope=?",
+                               ((position, bid, scope) for bid, (old, position) in zip(ids, rows) if bid != old))
+            # A versioned drag back to the original order fences out an older
+            # request still in flight without replacing the undo snapshot.
+            db.execute("INSERT OR REPLACE INTO library_revisions VALUES (?,?)", (scope, revision + 1))
+            result = {"ids": ids, "can_undo": can_undo}
+            if expected is not None:
+                result["revision"] = revision + 1
+            return result
+
     def list(self, q: str = "", source: str = "all", folder: str | int = "all", tag: str = "") -> dict:
         q = _text(q, 500, "搜索词")
         tag = _text(tag, 50, "标签")
@@ -748,9 +898,14 @@ class LibraryStore:
             args.extend(search_args)
         where = " WHERE " + " AND ".join(clauses) if clauses else ""
         with self._connect() as db:
+            db.execute("BEGIN")
             total = db.execute("SELECT COUNT(*) FROM active_bookmarks").fetchone()[0]
             rows = db.execute("SELECT * FROM active_bookmarks AS bookmarks" + where + " ORDER BY updated_at DESC, id DESC", args).fetchall()
-        return {"items": [self._item(row) for row in rows], "total": total, "filtered": len(rows)}
+            result = {"total": total, "filtered": len(rows)}
+            if not clauses:
+                result["orders"] = self._library_orders(db)
+        result["items"] = [self._item(row) for row in rows]
+        return result
 
     def list_tags(self) -> dict:
         with self._connect() as db:
@@ -810,13 +965,15 @@ class LibraryStore:
                 json.dumps(tags, ensure_ascii=False), now, now, folder_id))
             row = db.execute("SELECT * FROM bookmarks WHERE url=?", (parsed["url"],)).fetchone()
             restored = not cursor.rowcount and db.execute(
-                "DELETE FROM removed_bookmarks WHERE bookmark_id=?", (row["id"],)
-            ).rowcount > 0
+                "SELECT 1 FROM removed_bookmarks WHERE bookmark_id=?", (row["id"],)
+            ).fetchone() is not None
             if restored:
                 # A new membership must reject writes from jobs started before removal.
                 created_at = datetime.now(timezone.utc).isoformat(timespec="microseconds")
                 db.execute("""UPDATE bookmarks SET created_at=?, updated_at=?, folder_id=COALESCE(?,folder_id)
                               WHERE id=?""", (created_at, created_at, folder_id, row["id"]))
+                # Restore directly into its final folder, leaving the old folder's undo intact.
+                db.execute("DELETE FROM removed_bookmarks WHERE bookmark_id=?", (row["id"],))
             if confirmed_metadata is not None:
                 self._apply_metadata(db, row, confirmed_metadata, new=cursor.rowcount > 0)
             if restored or confirmed_metadata is not None:

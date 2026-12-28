@@ -29,6 +29,7 @@ if os.name == "nt":
 else:
     import fcntl
 
+from . import __version__
 from .download_files import checked_path
 from .downloads import WindowsProcessOwner, find_ffmpeg, stop_process
 from .douyin_api import DouyinAPI
@@ -66,7 +67,7 @@ _STALL_MIN_BYTES = 256 * 1024 * 15  # < 256 KiB/s sustained for 15s -> auto fall
 
 _STEP_RE = re.compile(r"^\[(\d+)/(\d+)\]\s*(.+?)\s*$")
 _HARDWARE_TTL = 60.0
-_USER_AGENT = "FrameTrace/1.1.7"
+_USER_AGENT = f"FrameTrace/{__version__}"
 
 _MODEL_REPOS: dict[str, tuple[str, str]] = {
     "tiny": ("Systran", "faster-whisper-tiny"),
