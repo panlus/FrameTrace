@@ -4,13 +4,33 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from scripts import build_release, setup_local_ai
 from tests.helpers import ROOT, workspace_temp
 
 
 class ReleasePackagingAndLocalAISetupTests(unittest.TestCase):
+    def test_copy_excludes_experimental_login_and_browser(self):
+        with workspace_temp("dy-exclusions-") as tmp:
+            fixture, stage = Path(tmp) / "inputs", Path(tmp) / "stage"
+            # Replace just these input directories, never create experimental files in the repo.
+            for name in ("frametrace/douyin_login.py", "frametrace/douyin_bridge.py",
+                         "tools/douyin-api/pyproject.toml", "tools/douyin-api/src/dtk/__init__.py",
+                         "tools/douyin-api/browser/marker"):
+                path = fixture / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            workspace = MagicMock()
+            workspace.__truediv__.side_effect = lambda name: (
+                fixture if name in ("frametrace", "tools/douyin-api") else ROOT
+            ) / name
+            build_release.stage_common_app_files(workspace, stage)
+            self.assertTrue((stage / "frametrace/douyin_bridge.py").is_file())
+            self.assertTrue((stage / "tools/douyin-api/src/dtk/__init__.py").is_file())
+            self.assertFalse((stage / "frametrace/douyin_login.py").exists())
+            self.assertFalse((stage / "tools/douyin-api/browser").exists())
+
     def test_stage_common_app_files_passes_hygiene_and_rejects_leaks(self):
         with workspace_temp("v111-pkg-") as tmp:
             stage = Path(tmp) / "stage-clean"
@@ -30,6 +50,8 @@ class ReleasePackagingAndLocalAISetupTests(unittest.TestCase):
                 ("runtime/python/Scripts/pip3.exe", False),
                 ("ai_providers.json", False),
                 ("douyin_cookie.txt", False),
+                ("frametrace/douyin_login.py", False),
+                ("tools/douyin-api/browser", True),
             ):
                 with self.subTest(leak=leak_rel):
                     target = stage / leak_rel

@@ -73,11 +73,13 @@ test('root Theme and API/build safety sources remain intact through the authoriz
  assert.match(main,/<Theme className="ft-theme"/);
  assert.match(main,/import '\.\/halo-theme.css'/);
  const manifest=JSON.parse(read('snapshots/halo-ui-20261028-172242/manifest.json'));
- // Reviewed cancellation, multi-platform CDN allowlist, M5/M5.2/M6 analysis/AI-provider/reports/search/export, v1.1 native picker/relink and 1.1.7 removal, storage usage and cache API changes. All other protected pins stay historical.
+ // Reviewed cancellation, multi-platform CDN allowlist, M5/M5.2/M6 analysis/AI-provider/reports/search/export, v1.1 native picker/relink and 1.1.7 removal, storage usage and cache API changes. 1.2.0 sends a per-scope order revision and shares the keepalive budget across pending drops. All other protected pins stay historical.
  const cancellationPins = {
-  'react-ui/src/api.ts': '8cc24600b997587b606920f584db29951bdf9cf5af09f1a24faaf3623d8c98f4',
+  // 3C-2: carry the discovery verdict on bookmark resolution and API errors.
+  'react-ui/src/api.ts': '26590b2b299a14c50d0f3354a74eb8ed75a1a592f717411b96d813894396f6f8',
   'react-ui/src/hooks.ts': 'f32329c1c3f215307be4396ab20247c1876cc645613ff1692d44312fa1b0d424',
-  'react-ui/src/taskPresentation.ts': '7568a9e9ef780ed224d1e78bcec0867fe13d67040fd673635195a8fab99c13bd',
+  // 3C-3: Clean supplies the localized fallback and generated title formatter.
+  'react-ui/src/taskPresentation.ts': 'c02a125d90f77f9f3d37df8e08af0538541e3b85e1788843739dce769dedd547',
   'react-ui/src/thumbnails.ts': 'a837481114d24e5f7bf0e6c04e3fb5a20a2d98df67d06adc8b9bd3b010686ede',
  };
  for(const p of [...Object.keys(cancellationPins),'react-ui/src/metadata.ts','react-ui/scripts/build.mjs','react-ui/scripts/verify-build.mjs']){
@@ -119,9 +121,10 @@ test('cancel posts only the encoded task id with same-origin credentials and pro
  }
 });
 
-test('integration preserves baseline packages and allows only user-authorized M5.2 markdown deps',()=>{
+test('integration preserves baseline packages and allows only approved markdown and library drag dependencies',()=>{
  const snapshot={path:'snapshots/halo-ui-20261028-172242/source.zip'};
- const authorizedDeps=new Set(['react-markdown','remark-gfm']);
+ const dragDeps={'@dnd-kit/dom':'0.5.4','@dnd-kit/react':'0.5.4','@tanstack/react-virtual':'3.15.4'};
+ const authorizedDeps=new Set(['react-markdown','remark-gfm',...Object.keys(dragDeps)]);
  const oldPkg=JSON.parse(execFileSync('python',['-B','-c','import zipfile,sys; print(zipfile.ZipFile(sys.argv[1]).read(sys.argv[2]).decode())',snapshot.path,'react-ui/package.json'],{encoding:'utf8',windowsHide:true}));
  const curPkg=JSON.parse(read('react-ui/package.json'));
  assert.equal(curPkg.version,oldPkg.version);
@@ -137,6 +140,11 @@ test('integration preserves baseline packages and allows only user-authorized M5
  assert.equal(curLock.version,oldLock.version);
  assert.equal(curLock.packages[''].version,oldLock.packages[''].version);
  for(const [dep,ver] of Object.entries(oldLock.packages[''].dependencies)) assert.equal(curLock.packages[''].dependencies[dep],ver,dep);
+ assert.deepEqual(curLock.packages[''].dependencies,curPkg.dependencies);
+ for(const [dep,ver] of Object.entries(dragDeps)){
+  assert.equal(curPkg.dependencies[dep],ver,dep);
+  assert.equal(curLock.packages['node_modules/'+dep]?.version,ver,dep);
+ }
 });
 
 test('entry defaults to Clean and keeps the legacy fallback',()=>{

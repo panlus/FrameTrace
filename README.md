@@ -7,9 +7,9 @@
 
 帧迹帮你收藏 11 个平台的视频参考，按镜头生成图文报告，还能用一句旁白找回片段。**只收藏无需 AI，也不用下载视频。**
 
-**1.2.0 候选版**　长按资料库卡片可拖动排序。可在两种下载格式间切换，也能切换中英文界面。下方链接指向当前公开版 1.1.7。
+**1.2.0**　长按资料库卡片即可拖动排序。新下载默认使用「剪辑兼容 MP4」，也可保留原始音视频流。界面支持中文和英文。
 
-**[下载最新版 · 1.1.7](https://github.com/panlus/FrameTrace/releases/latest)** · [更新记录](https://github.com/panlus/FrameTrace/blob/main/CHANGELOG.md) · [反馈问题](https://github.com/panlus/FrameTrace/issues) · [English](https://github.com/panlus/FrameTrace/blob/main/README.en.md)
+**[下载最新版 · 1.2.0](https://github.com/panlus/FrameTrace/releases/latest)** · [更新记录](https://github.com/panlus/FrameTrace/blob/main/CHANGELOG.md) · [反馈问题](https://github.com/panlus/FrameTrace/issues) · [English](https://github.com/panlus/FrameTrace/blob/main/README.en.md)
 
 ![帧迹 1.1.6 深色资料库全景，八条片例按收藏夹和标签归类](https://raw.githubusercontent.com/panlus/FrameTrace/main/docs/images/library.png?v=1.1.6)
 
@@ -19,16 +19,16 @@
 
 **升级前请退出帧迹，备份整个 `data/` 文件夹和自定义下载目录。** 1.1.7 与 1.2.0 均使用 v12 资料库。首次打开 1.2.0 会按原有顺序初始化自定义排序。1.1.6 无法打开升级后的资料库，回退需要升级前的旧备份。
 
-| 电脑 | 下载 1.1.7 |
+| 电脑 | 下载 1.2.0 |
 | --- | --- |
-| Windows x64 正式版 | [Windows 安装程序 .exe](https://github.com/panlus/FrameTrace/releases/download/v1.1.7/FrameTrace-Setup-1.1.7.exe) |
-| macOS 14+ 预览版 · Apple 芯片（M 系列） | [Apple Silicon · arm64.dmg](https://github.com/panlus/FrameTrace/releases/download/v1.1.7/FrameTrace-macOS-1.1.7-arm64.dmg) |
-| macOS 14+ 预览版 · Intel 处理器 | [Intel · x86_64.dmg](https://github.com/panlus/FrameTrace/releases/download/v1.1.7/FrameTrace-macOS-1.1.7-x86_64.dmg) |
+| Windows x64 正式版 | [Windows 安装程序 .exe](https://github.com/panlus/FrameTrace/releases/download/v1.2.0/FrameTrace-Setup-1.2.0.exe) |
+| macOS 14+ 预览版 · Apple 芯片（M 系列） | [Apple Silicon · arm64.dmg](https://github.com/panlus/FrameTrace/releases/download/v1.2.0/FrameTrace-macOS-1.2.0-arm64.dmg) |
+| macOS 14+ 预览版 · Intel 处理器 | [Intel · x86_64.dmg](https://github.com/panlus/FrameTrace/releases/download/v1.2.0/FrameTrace-macOS-1.2.0-x86_64.dmg) |
 
 <details>
 <summary>安装、签名与校验</summary>
 
-对照 [SHA-256 清单](https://github.com/panlus/FrameTrace/releases/download/v1.1.7/release-manifest-1.1.7.json) 核验安装包。Windows 和 Mac 版本都已内置基础下载工具。
+对照 [SHA-256 清单](https://github.com/panlus/FrameTrace/releases/download/v1.2.0/release-manifest-1.2.0.json) 核验安装包。Windows 和 Mac 版本都已内置基础下载工具。
 
 - **Windows**　运行 EXE，按向导选择可写目录。安装后打开「FrameTrace 帧迹」。EXE 未签名。
 - **Mac**　在「关于本机」查看芯片或处理器。打开 DMG，把 `FrameTrace.app` 拖到「应用程序」。推出映像后，从「应用程序」启动。App 仅有临时签名，未使用 Developer ID。DMG 未签名，两者均未经 Apple 公证，系统可能阻止打开。

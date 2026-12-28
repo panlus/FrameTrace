@@ -1,4 +1,5 @@
 """Offline Windows activation, local-only setup and report export regressions."""
+import http.client
 import json
 import os
 from pathlib import Path
@@ -20,6 +21,80 @@ VIDEO = "https://www.douyin.com/video/7351234567891234567"
 
 
 class DesktopTests(unittest.TestCase):
+    def test_original_links_require_desktop_same_origin_and_platform(self):
+        with workspace_temp() as tmp, serving(Path(tmp)) as srv, \
+                patch.object(server.sys, "platform", "win32"), patch.object(os, "startfile", create=True) as launch:
+            origin = f"http://127.0.0.1:{srv.server_port}"
+            path = "/api/system/open-source"
+            marker = "ababab1234"
+
+            def send(url=SHORT, *, method="POST", site=origin, token=marker, extra=None, suffix=""):
+                headers = {"Content-Type": "application/json", "X-FrameTrace-Desktop": token}
+                if site:
+                    headers["Origin"] = site
+                conn = http.client.HTTPConnection("127.0.0.1", srv.server_port, timeout=3)
+                try:
+                    conn.request(method, path + suffix, json.dumps({"url": url, **(extra or {})}), headers)
+                    response = conn.getresponse()
+                    self.assertNotIn(b"private-example", response.read())
+                    return response.status
+                finally:
+                    conn.close()
+
+            self.assertEqual(send(), 403)
+            srv.window_id = marker
+            self.assertNotIn(b"frametrace-desktop", request(srv, "GET", "/")[1])
+            self.assertIn(b"frametrace-desktop", request(srv, "GET", "/ft" + marker)[1])
+            self.assertGreaterEqual(send(method="GET"), 400)
+            for args in ({"site": ""}, {"site": "https://example.org"}, {"token": "other"}):
+                self.assertEqual(send(**args), 403)
+            for value in ("file:///test", "javascript:alert(1)", "https://127.0.0.1/", "https://youtu.be.invalid/",
+                          "https://user@youtu.be/", VIDEO + '" --args', VIDEO + "%0a", SHORT + "\n", None):
+                self.assertEqual(send(value), 400)
+            self.assertEqual(send(extra={"args": "foo"}), 400)
+            self.assertEqual(send(suffix="?url=foo"), 400)
+            launch.assert_not_called()
+            for url in (VIDEO, SHORT, "http://b23.tv/abc", "https://xhslink.com/a/abc",
+                        "https://www.instagram.com/reel/abc", "https://youtu.be/abcdefghijk?t=42"):
+                self.assertEqual(send(url), 200)
+                launch.assert_called_once_with(url)
+                launch.reset_mock()
+            launch.side_effect = OSError("private-example")
+            self.assertEqual(send(), 500)
+
+    def test_macos_open_and_normal_tab_fallback(self):
+        with patch.object(server.sys, "platform", "darwin"), patch.object(subprocess, "run") as run:
+            server._open_source(VIDEO)
+            self.assertEqual(run.call_args.args[0], ["/usr/bin/open", VIDEO])
+            self.assertFalse(run.call_args.kwargs.get("shell"))
+        with patch.object(launcher.webbrowser, "open") as tab:
+            launcher.open_app_window("http://127.0.0.1:1234/ft0123456789", browser_finder=lambda: None)
+            tab.assert_called_once_with("http://127.0.0.1:1234/")
+
+    def test_shell_id_is_exact_and_distinct_from_browser(self):
+        match = launcher._matches_app_id
+        token = "ab01234567"
+        self.assertTrue(match("MSEdge.127.0.0.1_" + token + ".Default", token))
+        self.assertTrue(match("Chrome.127.0.0.1_/ft" + token, token))
+        for key in ("Chrome.Default", "Chrome.127.0.0.1_" + token + "x",
+                    "MSEdge.127.0.0.1_ab01234568", "FrameTrace 帧迹", ""):
+            self.assertFalse(match(key, token))
+
+    @unittest.skipUnless(os.name == "nt", "Windows shutdown")
+    def test_close_during_open_is_bounded_and_only_for_app(self):
+        with workspace_temp() as tmp:
+            srv = Mock(server_port=10001)
+            owner = launcher.DesktopSupervisor(srv, data_dir=Path(tmp), sink=Mock())
+            with patch.object(launcher, "_win32_app_window", side_effect=[False, True]) as find:
+                owner._close_app_window()
+                find.assert_not_called()
+                owner._app_started = True
+                owner._opening_until = float("inf")
+                owner.shutdown()
+                self.assertEqual(find.call_count, 2)
+                find.assert_called_with(srv.window_id, close=True)
+                self.assertEqual(owner.open_window(), "stopped")
+
     @unittest.skipUnless(os.name == "nt", "Windows activation")
     def test_launch_tray_and_second_instance_share_window(self):
         with workspace_temp() as tmp:
@@ -28,11 +103,13 @@ class DesktopTests(unittest.TestCase):
             owner = launcher.DesktopSupervisor(srv, data_dir=data, sink=Mock())
             owner.start_http()
             try:
-                path = "/?desktop=" + srv.window_id
+                path = "/ft" + srv.window_id
                 marker = f"[FT-{srv.window_id}]".encode()
                 self.assertNotIn(marker, request(srv, "GET", "/")[1])
                 self.assertNotIn(marker, request(srv, "GET", "/?desktop=other")[1])
-                self.assertIn(marker, request(srv, "GET", path)[1])
+                html = request(srv, "GET", path)[1]
+                self.assertNotIn(b"[FT-", html)
+                self.assertIn(f"<title>FrameTrace 帧迹 v{launcher.__version__} · by Panlus Jing</title>".encode(), html)
                 request(srv, "POST", "/api/system/activate", {}, expected=403)
                 with patch.object(launcher, "open_app_window", return_value="app_window") as spawn, \
                         patch.object(launcher, "_win32_app_window", return_value=False) as find:
@@ -78,6 +155,17 @@ class LocalGuideTests(unittest.TestCase):
                 self.assertEqual(opening.call_args.args[0], ["/usr/bin/open", "-a", "TextEdit", str(path.resolve())])
             srv.resolver.douyin_api.health.return_value = {"has_uifid": True, "other": "not public"}
             self.assertEqual(request(srv, "POST", "/api/douyin/check", {}), {"has_field": True, "unreadable": False})
+
+    def test_douyin_check_reports_cookie_fields_without_creating_file(self):
+        with workspace_temp("guest-check-") as tmp, serving(Path(tmp)) as srv:
+            client = srv.resolver.douyin_api = Mock()
+            client.health.return_value = {"guest": True, "has_uifid": False, "cookie_unreadable": False, "private": "not public"}
+            self.assertEqual(request(srv, "POST", "/api/douyin/check", {}),
+                             {"has_field": False, "unreadable": False})
+            client.health.return_value = {"guest": True, "has_uifid": True, "cookie_unreadable": False}
+            self.assertEqual(request(srv, "POST", "/api/douyin/check", {}),
+                             {"has_field": True, "unreadable": False})
+            self.assertFalse((Path(tmp) / "douyin_cookie.txt").exists())
 
     def test_component_states_and_single_safe_expansion(self):
         resolver = Resolver(None)
@@ -169,8 +257,13 @@ class PdfTests(unittest.TestCase):
             attempts.append((cmd, options))
             self.target(cmd).write_bytes(self.output[:-8] if len(attempts) == 1 else self.output)
             return Mock(returncode=0)
-        with patch.object(subprocess, "run", side_effect=run), self.assertLogs(pdf.__name__):
+        with patch.object(subprocess, "run", side_effect=run), self.assertLogs(pdf.__name__) as log:
             self.assertEqual(pdf._print_pdf(self.browsers, self.html, "Fixture", .5), self.output)
+        self.assertEqual(len(log.output), 3)
+        self.assertIn("1/2 · Edge", log.output[0])
+        self.assertIn("2/2 · Chrome", log.output[1])
+        self.assertIn("最终成功 · Chrome", log.output[2])
+        self.assertNotIn("Fixture", str(log.output))
         self.assertEqual(len(attempts), 2)
         self.assertNotEqual(self.target(attempts[0][0]), self.target(attempts[1][0]))
         self.assertNotEqual(*[next(a for a in cmd if a.startswith("--user-data-dir=")) for cmd, _ in attempts])
@@ -194,6 +287,7 @@ class PdfTests(unittest.TestCase):
         with patch.object(subprocess, "run", side_effect=failures), self.assertLogs(pdf.__name__) as logs:
             with self.assertRaises(pdf.ExportError) as exc:
                 pdf._print_pdf([Path("private-path.exe"), self.browsers[1]], self.html, "private-title", .2)
+        self.assertIn("最终失败", logs.output[-1])
         output = str(exc.exception) + str(logs.output)
         self.assertNotIn("private", output)
         self.assertNotIn(str(self.root), output)

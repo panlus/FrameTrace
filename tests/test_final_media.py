@@ -24,6 +24,16 @@ class FinalMediaTests(unittest.TestCase):
             self.assertEqual(reader.final, expected)
             self.assertLessEqual(len(reader.tail), 12000)
 
+    def test_reel_requires_real_streams_even_with_declared_codecs(self):
+        with workspace_temp("reel-probe-") as tmp:
+            root = Path(tmp).resolve()
+            file = root / "media.mkv"
+            file.write_bytes(b"fixture")
+            evidence = d.RESULT_PREFIX + json.dumps({"filepath": str(file), "vcodec": "vp9", "acodec": "aac"})
+            with patch.object(d, "_probe_av", return_value=False) as probe:
+                self.assertEqual(d.final_media(evidence, root, root / "ffmpeg.exe", require_probe=True), [])
+                probe.assert_called_once_with(file, root / "ffmpeg.exe", None)
+
     def test_probe_only_after_unique_safe_evidence(self):
         with workspace_temp("final-evidence-") as tmp:
             root = Path(tmp).resolve()

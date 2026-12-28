@@ -4,9 +4,12 @@ import threading
 import unittest
 from html.parser import HTMLParser
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 from urllib.parse import quote, urlsplit
 
 from frametrace.sources import SOURCES
+from frametrace.tools import ToolError
 from server import create_server
 from tests.helpers import video, workspace_temp
 
@@ -60,6 +63,8 @@ class LocalApiTests(unittest.TestCase):
         status, _, data = self.request("GET", "/api/health")
         self.assertEqual(status, 200)
         self.assertEqual(data["app"], "FrameTrace")
+        self.assertTrue(data["source_build"])
+        self.assertNotIn("youtube", data["capabilities"]["download_sources"])
         self.assertFalse(data["capabilities"]["yt_dlp"])
         self.assertFalse(data["capabilities"]["download"])
         self.assertFalse(data["capabilities"]["analysis"])
@@ -96,8 +101,44 @@ class LocalApiTests(unittest.TestCase):
         self.assertEqual(preview["status"], "unverified")
         self.assertEqual(len(preview["items"]), 1)
         self.assertFalse(preview["items"][0]["verified"])
+        self.assertFalse(preview["can_download"])
+        self.assertNotIn("尝试下载", preview["message"])
         self.assertIsNone(preview["items"][0]["thumbnail_url"])
         self.assertEqual(preview["external_url"], preview["items"][0]["url"])
+
+    def test_download_routes_depend_on_available_tools_and_running_services(self):
+        downloads = self.server.downloads
+        ffmpeg = Path(self.temp.name) / "ffmpeg.exe"
+        ffmpeg.touch()
+        with (patch("frametrace.downloads.find_ffmpeg", return_value=ffmpeg),
+              patch.object(downloads, "cobalt", SimpleNamespace(process=None)),
+              patch.object(downloads, "douyin_api", SimpleNamespace(process=SimpleNamespace(poll=lambda: 1)))):
+            self.assertEqual(downloads.available_sources(), set())
+            ffmpeg.with_name("ffprobe.exe").touch()
+            sources = downloads.available_sources()
+            self.assertTrue({"x", "mana", "vimeo", "tiktok"} <= sources)
+            self.assertTrue({"douyin", "bilibili", "youtube"}.isdisjoint(sources))
+            with patch.object(self.server.resolver, "resolve", side_effect=ToolError("missing", "tool_missing")):
+                _, _, preview = self.request("GET", "/api/discover?q=" + quote("https://x.com/user/status/1234567890"))
+                self.assertTrue(preview["can_download"])
+                self.assertIn("尝试下载", preview["message"])
+            with patch.object(downloads, "executable", "yt-dlp"), patch.object(downloads, "cobalt", None):
+                self.assertIn("tiktok", downloads.available_sources())
+                self.assertNotIn("x", downloads.available_sources())
+
+    def test_saved_retry_reports_the_same_verdict_without_removing_a_bookmark(self):
+        _, _, created = self.request("POST", "/api/library", video())
+        item_id = created["item"]["id"]
+        original = self.server.store.get(item_id)
+        for code, expected, status in (("images_only", "unavailable", 502), ("deleted", "unavailable", 502),
+                                       ("restricted", "unavailable", 502), ("timed_out", "unverified", 504)):
+            with self.subTest(code=code), patch.object(self.server.resolver, "resolve", side_effect=ToolError("test", code)):
+                http_status, _, response = self.request("POST", f"/api/library/{item_id}/resolve", {})
+                self.assertEqual(http_status, status)
+                self.assertEqual(response["error"]["code"], code)
+                self.assertEqual(response["discovery"]["status"], expected)
+                self.assertFalse(response["discovery"]["can_download"])
+                self.assertEqual(self.server.store.get(item_id), original)
 
     def test_discovery_rejects_keywords_without_search_or_redirect_on_all_platforms(self):
         for source in SOURCES:

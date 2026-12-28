@@ -72,6 +72,7 @@ class SocialMetadataTests(unittest.TestCase):
         }
         oembed = {
             "provider_name": "Pinterest",
+            "type": "video",
             "title": "Origami",
             "author_name": "Thandie Sibanda",
             "thumbnail_url": "https://i.pinimg.com/236x/51/22/2f/51222f3f14989389747aacf6db955563.jpg",
@@ -91,14 +92,15 @@ class SocialMetadataTests(unittest.TestCase):
         self.assertEqual(fallback["author"], "Thandie Sibanda")
         self.assertEqual(fallback["thumbnail_url"], oembed["thumbnail_url"])
 
-    def test_reddit_falls_back_to_oembed_when_ytdlp_hits_auth_wall(self):
-        auth_fail = subprocess.CompletedProcess([], 1, "", "ERROR: [Reddit] 1gzg8wu: Account authentication is required.")
+    def test_reddit_falls_back_to_video_oembed_when_ytdlp_has_no_metadata(self):
+        no_metadata = subprocess.CompletedProcess([], 1, "", "ERROR: [Reddit] 1gzg8wu: Missing metadata.")
         oembed = {
             "provider_name": "reddit",
+            "type": "video",
             "title": "Docfd 9.0.0-rc1: TUI multiline fuzzy document finder",
             "author_name": "darrenldl",
         }
-        with patch("frametrace.tools.subprocess.run", return_value=auth_fail), \
+        with patch("frametrace.tools.subprocess.run", return_value=no_metadata), \
                 patch("frametrace.tools._public_json", return_value=oembed):
             item = Resolver("mock-yt-dlp").resolve(REDDIT_URL)
         self.assertEqual(item["url"], REDDIT_URL)

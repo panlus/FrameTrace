@@ -8,15 +8,102 @@ const { transformSync } = require('esbuild');
 const root = new URL('../react-ui/src/', import.meta.url);
 const read = name => readFileSync(new URL(name, root), 'utf8');
 const files = readdirSync(new URL('clean/', root));
-test('clean presentation contains no CSS sources, inline styles, visual utilities or legacy adapters', () => {
+const apiContext = { module: { exports: {} } };
+vm.runInNewContext(transformSync(read('api.ts'), { loader: 'ts', format: 'cjs' }).code, apiContext);
+const { ApiError } = apiContext.module.exports;
+// Exercise the real translation store with isolated browser storage.
+function languageHarness() {
+  const storage = new Map();
+  function load() {
+    const analysis = { module: { exports: {} } };
+    vm.runInNewContext(transformSync(read('clean/analysisMessages.ts'), { loader: 'ts', format: 'cjs' }).code, analysis);
+    const context = {
+      module: { exports: {} }, window: { localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) } },
+      require: name => name === '../api' ? apiContext.module.exports : name === './analysisMessages' ? analysis.module.exports : name === 'react' ? { useSyncExternalStore: (_, snapshot) => snapshot() } : require(name),
+    };
+    vm.runInNewContext(transformSync(read('clean/i18n.ts'), { loader: 'ts', format: 'cjs' }).code, context);
+    return context.module.exports;
+  }
+  return { load };
+}
+const language = languageHarness().load();
+test('language survives reload and renders the same discovery result without changing content', () => {
+  const store = languageHarness();
+  const zh = store.load();
+  assert.equal(zh.useLanguage(), 'zh');
+  zh.setLanguage('en');
+  const en = store.load();
+  assert.equal(en.useLanguage(), 'en');
+  en.setLanguage('invalid');
+  const input = { source: 'x', title: '光影习作', notes: '保留这段笔记', verified: false };
+  const result = { status: 'unverified', error_code: 'timed_out', items: [input], message: '解析超时，请稍后重试。' };
+  assert.match(en.discoveryMessage(result), /too long.*bookmark.*download/i);
+  assert.doesNotMatch(en.discoveryMessage({ ...result, can_download: false }), /try downloading/i);
+  assert.match(en.discoveryMessage({ ...result, status: 'resolved', can_download: false }), /tools are unavailable/i);
+  assert.equal(en.videoTitle(input), '光影习作');
+  assert.equal(en.videoTitle({ ...input, title: '待核实的 X / Twitter 链接' }), 'Unverified X / Twitter link');
+  for (const [code, expected] of Object.entries({
+    images_only: /only images/, text_only: /text-only/, invalid_media_index: /position/,
+    deleted: /deleted/, login_required: /sign-in/, protected_account: /protected/, restricted: /restricted/,
+    quoted_video: /quoted post/,
+  })) {
+    const message = en.discoveryMessage({ status: 'unavailable', error_code: code, items: [], message: '未核实' });
+    assert.match(message, expected);
+    assert.doesNotMatch(message, /bookmark|download/i);
+  }
+  en.setLanguage('zh');
+  assert.equal(store.load().discoveryMessage(result), result.message);
+  assert.equal(input.notes, '保留这段笔记');
+  assert.match(read('clean/CleanApp.tsx'), /clean-rail-footer[\s\S]*语言 \/ Language/);
+});
+test('existing notices and errors follow language changes without translating user data', () => {
+  const ui = languageHarness().load();
+  const notice = ui.msg('已将「你好」加入原视频。', 'Added “你好” to the video.');
+  const errors = [
+    ['invalid_input', '同名收藏夹已存在。', /folder.*already exists/i],
+    ['invalid_input', '标题不能为空。', /title/i],
+    ['invalid_input', '原片已变化或未找到，未移除收藏。请重新确认。', /original file/i],
+    ['invalid_input', '同名模型配置已存在，请更换名称。', /provider.*already exists/i],
+    ['download_unavailable', '已有 2 个下载任务正在运行，请稍后再试。', /two downloads/i],
+    ['auth_failed', '接口拒绝访问。', /API key/i],
+    ['pdf_timeout', '导出失败。', /timed out/i],
+    ['export_failed', '导出失败 (503)', /export failed.*503/i],
+    ['request_failed', '请求失败 (429)', /request failed.*429/i],
+    ['tool_missing', '未检测到可用的 yt-dlp。', /setup-yt-dlp\.cmd/],
+    ['images_only', '只有图片。', /only images/i],
+  ].map(([code, message, match]) => [ui.uiError(new ApiError(message, 400, code)), match]);
+  const saved = ui.uiError(new ApiError('短链', 422, 'unsupported_url', {error_code: 'short_link'}));
+  assert.match(ui.localizedMessage(notice), /已将/);
+  ui.setLanguage('en');
+  for (const [pair, match] of errors) assert.match(ui.localizedMessage(pair), match);
+  assert.match(ui.localizedMessage(saved), /short link/i);
+  assert.equal(ui.localizedMessage(notice), 'Added “你好” to the video.');
+  assert.equal(ui.localizedMessage('正在下载，完成后文件会保存到 D:/资料/测试。'), 'Downloading to D:/资料/测试');
+  for (const space of ['', ' ', '  ']) assert.match(ui.localizedMessage('暂不支持此网站。请使用' + space + '受支持平台的公开视频链接。'), /Unsupported site/);
+  assert.equal(ui.localizedMessage('用户内容不翻译'), '用户内容不翻译');
+  assert.equal(ui.plural(1, 'image'), 'image');
+  assert.equal(ui.plural(0, 'image'), 'images');
+  assert.equal(ui.plural(2, 'match', 'matches'), 'matches');
+  ui.setLanguage('zh');
+  for (const [pair] of errors) assert.equal(ui.localizedMessage(pair), pair.zh);
+  assert.match(ui.localizedMessage(notice), /已将/);
+});
+test('clean presentation restricts inline styles to virtual geometry and drag stacking, with no new palette or legacy adapters', () => {
   const existingTokens = {
     'CleanControls.tsx': ['rounded-[inherit]'],
     'CleanDiscover.tsx': ['bg-card', 'dark:bg-card'],
+    'LibraryDragPanel.tsx': ['bg-card', 'bg-input', 'bg-primary', 'grid-cols-[6em_minmax(0,1fr)_5em]', '@xl:grid-cols-[1fr_auto]'],
+    'VirtualLibraryGrid.tsx': ['bg-card'],
   };
   for (const name of files) {
     assert.match(name, /\.tsx?$/);
     const source = read(`clean/${name}`);
-    assert.doesNotMatch(source, /<style\b|\bstyle\s*=|\.style\.|setProperty\(|HaloControls|@radix-ui\/themes|(?:styles|halo-theme|design-tokens|library|reports|settings)\.css/);
+    // Only the windowed grid needs measured positions and the returning card's layer.
+    const checkedStyles = name === 'VirtualLibraryGrid.tsx' ? source
+      .replace('style={{ top, left, width: step - gap, minHeight: height }}', '')
+      .replace("style={{ height: Math.max(0, count * (rowHeight + gap) - gap), overflowAnchor: 'none' }}", '')
+      .replace(/node\.style\.zIndex = '(?:1)?';/g, '') : source;
+    assert.doesNotMatch(checkedStyles, /<style\b|\bstyle\s*=|\.style\.|setProperty\(|HaloControls|@radix-ui\/themes|(?:styles|halo-theme|design-tokens|library|reports|settings)\.css/, name);
     // Card composition may use existing semantic tokens, never a new palette/effect.
     const layout = (name === 'CleanCard.tsx' ? source.replace(/(?:data-highlighted:bg-accent|bg-secondary|hover:bg-destructive\/10)/g, '') : source).replace(/\[&(?:>div|_button)\]:(?:h-full|w-full|min-h-0|px-2|py-0|size-full|box-border|p-0)/g, '');
     const checked = layout.replace(/className="([^"]*)"/g, (_, classes) =>
@@ -29,12 +116,14 @@ function cardHarness() {
   const states = []; let cursor = 0;
   const code = transformSync(read('clean/CleanCard.tsx'), { loader: 'tsx', format: 'cjs', jsx: 'automatic' }).code;
   const context = { module: { exports: {} }, require: name => {
+    if (name === './i18n') return language;
     if (name === 'react') return { useEffect() {}, useId: () => 'auth-test', useRef: () => ({ current: null }), useState: value => { const i = cursor++; if (!(i in states)) states[i] = value; return [states[i], next => { states[i] = typeof next === 'function' ? next(states[i]) : next; }]; } };
     if (name === 'react/jsx-runtime') return require(name);
     if (name === 'motion/react') return { motion: { div: 'MotionDiv' }, MotionConfig: 'MotionConfig' };
     if (name === 'radix-ui') return { DropdownMenu: Object.fromEntries(['Root', 'Trigger', 'Portal', 'Content', 'Item'].map(key => [key, `Menu${key}`])) };
     if (name === '../thumbnails') return { cardThumbnail: () => null, safeThumbnailUrl: () => null };
     if (name === '../api') return { safeExternalUrl: url => url };
+    if (name === './PlatformGuide') return guideHarness();
     if (name === './CleanControls') {
       const providers = [
         { value: 'youtube', label: 'YouTube' }, { value: 'bilibili', label: 'Bilibili' },
@@ -64,6 +153,7 @@ function guideHarness() {
   const api = { URL, module: { exports: {} } };
   vm.runInNewContext(transformSync(read('api.ts'), { loader: 'ts', format: 'cjs' }).code, api);
   const context = { URL, module: { exports: {} }, require: name => {
+    if (name === './i18n') return language;
     if (name === '../api') return api.module.exports;
     if (name === 'react/jsx-runtime') return require(name);
     if (name === 'react') return { useState: value => [value, () => {}], useRef: current => ({ current }) };
@@ -76,6 +166,7 @@ test('Discover submits only links or share copy and never offers external search
   const calls = [], states = [];
   let cursor = 0;
   const context = { module: { exports: {} }, AbortController, require: name => {
+    if (name === './i18n') return language;
     if (name === 'react/jsx-runtime') return require(name);
     if (name === 'react') return {
       useEffect() {}, useMemo: fn => fn(), useRef: current => ({ current }),
@@ -256,13 +347,15 @@ test('library active progress distinguishes queue, track percentage and post-pro
     const nodes = descendants(CleanCard({ library: true, item: fixture, folders: [], actions: {}, task }));
     const button = nodes.find(node => node.props?.['aria-busy'] === true);
     assert.ok(button.props.disabled);
-    assert.equal(words(button), task.status === 'queued' ? '排队中' : '下载中');
+    assert.equal(words(button), task.status === 'queued' ? '排队中' : task.phase === 'downloading' ? '下载中' : '处理中');
     return nodes.find(node => node.type === 'HaloProgress').props;
   };
   for (const [status, phase, label] of [
     ['queued', 'downloading', '排队中，等待开始下载'],
-    ['running', 'processing', '正在处理…'],
-    ['running', 'merging', '正在处理媒体…'],
+    ['running', 'processing', '正在处理媒体…'],
+    ['running', 'merging', '正在合并音视频…'],
+    ['running', 'remuxing', '正在封装…'],
+    ['running', 'transcoding', '正在转码…'],
     ['running', 'finalizing', '正在校验并保存…'],
     ['running', null, '正在处理…'],
     ['running', 'future-phase', '正在处理…'],
@@ -402,13 +495,348 @@ test('clean and legacy entrypoints isolate style imports and preserve old App', 
   assert.doesNotMatch(read('clean/entry.tsx'), /\.css/);
   assert.match(read('legacy-entry.tsx'), /<App\s*\/>/);
 });
-test('filters preserve the full keyed card tree and cannot initiate API reads', () => {
+test('drag controls start with the approved values and reset the live tuning', () => {
+  const context = { module: { exports: {} }, require: name => {
+    if (name === './i18n') return language;
+    if (name === 'react/jsx-runtime') return require(name);
+    if (name === 'react') return { useId: () => 'controls', useState: value => [value, () => {}] };
+    if (name === 'radix-ui') return { Slider: { Root: 'Slider', Track: 'Track', Range: 'Range', Thumb: 'Thumb' } };
+    return new Proxy({}, { get: (_, key) => String(key) });
+  } };
+  vm.runInNewContext(transformSync(read('clean/LibraryDragPanel.tsx'), { loader: 'tsx', format: 'cjs', jsx: 'automatic' }).code, context);
+  const { defaultTuning, LibraryDragPanel } = context.module.exports;
+  const expected = { holdMs: 50, scale: 1.05, liftMs: 30, shiftMs: 150, bounce: 0.3, mask: 0.7, fadeInMs: 150, fadeOutMs: 300 };
+  const tuning = { current: defaultTuning };
+  assert.deepEqual({ ...tuning.current }, expected);
+  const nodes = descendants(LibraryDragPanel({ tuning, reduced: false }));
+  assert.deepEqual(nodes.filter(n => n.type === 'Thumb').map(n => n.props['aria-valuetext']),
+    ['50 ms', '1.050 倍', '30 ms', '150 ms', '30%', '70%', '150 ms', '300 ms']);
+  nodes.find(n => n.type === 'Slider').props.onValueChange([200]);
+  assert.equal(tuning.current.holdMs, 200);
+  nodes.find(n => n.type === 'Button' && words(n) === '恢复默认参数').props.onClick();
+  assert.deepEqual({ ...tuning.current }, expected);
+});
+
+test('filters project the current order into the virtual grid by bookmark ID without new API reads', () => {
   const library = read('clean/CleanLibrary.tsx'); const app = read('clean/CleanApp.tsx');
-  assert.match(library, /gallery\.map\(item => <div key=\{item.id\} hidden=\{!matchesFilters\(item, filters\)\}/);
+  const grid = read('clean/VirtualLibraryGrid.tsx');
+  assert.match(grid, /useWindowVirtualizer\(/);
+  assert.match(grid, /rows\.getVirtualItems\(\)/);
+  assert.match(grid, /<VirtualCard key=\{cell\.id\}/);
+  const orders = { all: { ids: [7, 8, 9], can_undo: false } };
+  const writes = [];
+  const render = libraryHarness([fixture, { ...fixture, id: 8, source: 'bilibili' }, { ...fixture, id: 9 }], {}, {
+    orders, reorder(folder, ids) {
+      writes.push([folder, ids]);
+      orders[folder] = { ids, can_undo: true };
+    },
+  });
+  const ids = view => Array.from(view.grid.cells, cell => cell.id);
+  const initial = render();
+  assert.equal(initial.grid.disabled, false);
+  initial.grid.onDrop([9, 8, 7]);
+  const arranged = render();
+  assert.deepEqual(ids(arranged), [9, 8, 7]);
+  arranged.platform.onValueChange('youtube');
+  const filtered = render();
+  assert.deepEqual(ids(filtered), [9, 7]);
+  assert.equal(filtered.grid.disabled, true);
+  filtered.grid.onDrop([7, 9]);
+  assert.deepEqual(writes, [['all', [9, 8, 7]]]);
+  filtered.platform.onValueChange('all');
+  const cleared = render();
+  assert.deepEqual(ids(cleared), [9, 8, 7]);
+  assert.equal(cleared.grid.disabled, false);
   assert.doesNotMatch(library, /api\.(library|folders|tags)\(/);
+  assert.doesNotMatch(grid, /api\.(library|folders|tags)\(/);
   assert.match(app, /api\.library\(\{\}, controller.signal\)/);
   assert.doesNotMatch(app, /Promise\.all/);
-  assert.match(app, /\}, \[revision\]\)/);
+  assert.match(app, /\}, \[revision, load, notify\]\)/);
+});
+test('time sorting is a read-only view and Custom returns to the same manual arrangement', () => {
+  const items = [7, 8, 9].map(id => ({ ...fixture, id, created_at: '2026-12-0' + (id - 6) }));
+  const orders = { all: { ids: [8, 7, 9] } };
+  const render = libraryHarness(items, {}, { orders, reorder: () => assert.fail('view change wrote an order') });
+  const ids = () => Array.from(render().grid.cells, cell => cell.id);
+  assert.equal(render().sort.value, 'custom');
+  for (const [mode, expected] of [['newest', [9, 8, 7]], ['oldest', [7, 8, 9]], ['newest', [9, 8, 7]]]) {
+    render().sort.onChange(mode);
+    assert.equal(render().grid.disabled, true);
+    render().grid.onDrop([7, 9, 8]);
+    assert.deepEqual(ids(), expected);
+  }
+  render().sort.onChange('custom');
+  assert.deepEqual(ids(), [8, 7, 9]);
+  assert.equal(render().grid.disabled, false);
+  assert.doesNotMatch(read('clean/CleanLibrary.tsx'), /撤销排序|Undo reorder/);
+});
+test('large simultaneous saves share a keepalive budget and release it on failure', async () => {
+  const pending = [];
+  const context = { module: { exports: {} }, fetch: (url, options) => new Promise((resolve, reject) => {
+    pending.push({ url, options, resolve, reject });
+  }) };
+  vm.runInNewContext(transformSync(read('api.ts'), { loader: 'ts', format: 'cjs' }).code, context);
+  const { api } = context.module.exports;
+  const ids = Array.from({ length: 5000 }, (_, i) => 10000 + i);
+  const target = [...ids].reverse();
+  const first = api.reorder('all', ids, target, 2);
+  const parallel = api.reorder('6', ids, target, 3);
+  assert.equal(pending[0].options.keepalive, true);
+  assert.equal(pending[1].options.keepalive, false);
+  assert.deepEqual(JSON.parse(pending[1].options.body), { folder: '6', previous: ids, ids: target, revision: 3 });
+  pending[0].reject(new Error('offline'));
+  await assert.rejects(first, /offline/);
+  const retry = api.reorder('all', ids, target, 2);
+  assert.equal(pending[2].options.keepalive, true);
+  for (const req of pending.slice(1)) req.resolve({ ok: true, json: async () => ({ ids: target }) });
+  await Promise.all([parallel, retry]);
+  const more = Array.from({ length: 6000 }, (_, i) => 10000 + i);
+  const huge = api.reorder('all', more, [...more].reverse(), 4);
+  assert.equal(pending[3].options.keepalive, false);
+  pending[3].resolve({ ok: true, json: async () => ({ ids: more }) });
+  await huge;
+});
+function collectionHarness(locks) {
+  const states = [];
+  let cursor = 0;
+  const hooks = {
+    useRef: current => states[cursor++] ??= { current },
+    useState(value) {
+      const i = cursor++;
+      if (!(i in states)) states[i] = value;
+      return [states[i], next => { states[i] = typeof next === 'function' ? next(states[i]) : next; }];
+    },
+    useCallback: fn => fn,
+  };
+  const writes = [], errors = [];
+  const api = { reorder: (folder, previous, ids, revision) => new Promise((resolve, reject) => {
+    writes.push({ folder, previous, ids, revision, resolve, reject });
+  }) };
+  const recovery = new Map();
+  const localStorage = { getItem: key => recovery.get(key) ?? null, setItem: (key, value) => recovery.set(key, value), removeItem: key => recovery.delete(key) };
+  const window = Object.assign(new EventTarget(), { localStorage, navigator: { locks } });
+  const context = { module: { exports: {} }, window, require: name => {
+    if (name === 'react') return hooks;
+    if (name === './i18n') return language;
+    if (name === '../api') return { api, ApiError: Error };
+    throw new Error(name);
+  } };
+  vm.runInNewContext(transformSync(read('clean/useLibraryCollection.ts'), { loader: 'ts', format: 'cjs' }).code, context);
+  let refreshes = 0;
+  const render = () => {
+    cursor = 0;
+    return context.module.exports.useLibraryCollection(() => refreshes++, message => errors.push(message));
+  };
+  const items = [1, 2, 3].map(id => ({ id, folder_id: 6 }));
+  const saved = (ids, revision = 0) => ({ ids, revision });
+  const original = { items, data_id: 'sample', orders: { all: saved([3, 2, 1]), '6': saved([1, 2, 3]) } };
+  const wait = () => new Promise(resolve => setImmediate(resolve));
+  const { signal } = new AbortController();
+  return { render, original, writes, errors, recovery, signal, wait, states, saved, window, refreshes: () => refreshes };
+}
+test('fetch rejection after pagehide during reload preserves the last drop for recovery', async () => {
+  const { window, render, original, signal, writes, errors, states, wait, recovery } = collectionHarness();
+  await render().load(async () => original, signal);
+  render().reorder('6', [2, 1, 3]);
+  render().reorder('6', [2, 3, 1]);
+  window.dispatchEvent(new Event('pagehide'));
+  writes[0].reject(new TypeError('Failed to fetch'));
+  await wait();
+  assert.equal(errors.length, 0);
+  states.length = 0;
+  original.orders['6'] = { ids: [2, 1, 3], revision: 1 };
+  await render().load(async () => original, signal);
+  assert.deepEqual(Array.from(writes[1].ids), [2, 3, 1]);
+  writes[1].resolve({ ids: [2, 3, 1], revision: 2 });
+  await wait();
+  assert.equal(recovery.size, 0);
+});
+test('a second tab does not take a draft from the active writer', async () => {
+  const key = 'ft_order_pending:sample:6';
+  const locks = { request: async (name, options, run) => {
+    assert.equal(name, key);
+    assert.equal(options.ifAvailable, true);
+    return run(null);
+  } };
+  const { render, original, writes, signal, recovery, errors, wait } = collectionHarness(locks);
+  const sent = [3, 1, 2];
+  recovery.set(key, JSON.stringify({ previous: [1, 2, 3], sent, target: sent, updatedAt: Date.now(), revision: 0 }));
+  await render().load(async () => original, signal);
+  await wait();
+  assert.equal(writes.length, 0);
+  assert.deepEqual(errors, []);
+  assert.equal(recovery.size, 1);
+});
+test('member changes during a pending save project the previous and final orders together', async () => {
+  for (const moveFirst of [true, false]) {
+    const { render, original, writes, signal, wait, recovery, errors } = collectionHarness();
+    await render().load(async () => original, signal);
+    render().reorder('6', [3, 1, 2]);
+    render().replaceItem({ id: 2, folder_id: 7 });
+    render().reorder('6', [1, 3]);
+    if (moveFirst) writes[0].reject(Object.assign(new Error('moved first'), { status: 409 }));
+    else writes[0].resolve({ ids: [3, 1, 2], revision: 1 });
+    await wait();
+    assert.deepEqual(Array.from(writes[1].previous), moveFirst ? [1, 3] : [3, 1]);
+    assert.deepEqual(writes[1].ids, [1, 3]);
+    assert.equal(writes[1].revision, moveFirst ? 0 : 1);
+    writes[1].resolve({ ids: [1, 3], revision: moveFirst ? 1 : 2 });
+    await wait();
+    assert.deepEqual(render().orders['6'].ids, [1, 3]);
+    assert.deepEqual(Array.from(render().orders['7'].ids), [2]);
+    assert.deepEqual(render().orders.all.ids, [3, 2, 1]);
+    assert.equal(recovery.size, 0);
+    assert.deepEqual(errors, []);
+  }
+});
+test('adding a bookmark while saving keeps the new member through success and HTTP errors', async () => {
+  for (const status of [200, 400, 409, 413]) {
+    const { render, original, writes, signal, wait, recovery } = collectionHarness();
+    await render().load(async () => original, signal);
+    render().reorder('all', [1, 3, 2]);
+    render().replaceItem({ id: 4, folder_id: 6 });
+    render().reorder('all', [1, 4, 3, 2]);
+    writes[0].resolve({ ids: [1, 3, 2], revision: 1 });
+    await wait();
+    assert.deepEqual(Array.from(writes[1].previous), [4, 1, 3, 2]);
+    assert.deepEqual(writes[1].ids, [1, 4, 3, 2]);
+    if (status === 200) writes[1].resolve({ ids: writes[1].ids, revision: 2 });
+    else writes[1].reject(Object.assign(new Error('refused'), { status }));
+    await wait();
+    assert.deepEqual(Array.from(render().orders.all.ids), status === 200 ? [1, 4, 3, 2] : [4, 1, 3, 2]);
+    assert.equal(recovery.size, 0);
+  }
+});
+test('expired drafts and later edits that return to the same order cannot overwrite saved data', async () => {
+  for (const expired of [true, false]) {
+    const { render, original, writes, signal, recovery } = collectionHarness();
+    const previous = [1, 2, 3], sent = [3, 2, 1];
+    recovery.set('ft_order_pending:sample:6', JSON.stringify({
+      previous, sent, target: sent, revision: 0, updatedAt: expired ? 1 : Date.now(),
+    }));
+    original.orders['6'].revision = expired ? 0 : 2;
+    await render().load(async () => original, signal);
+    assert.equal(writes.length, 0);
+    assert.deepEqual(render().orders['6'].ids, previous);
+    assert.equal(recovery.size, 0);
+  }
+});
+test('dropping back at the original position fences off a late commit after reopening', async () => {
+  const { render, original, writes, signal, recovery, wait } = collectionHarness();
+  const previous = [1, 2, 3], sent = [3, 2, 1];
+  recovery.set('ft_order_pending:sample:6', JSON.stringify({
+    previous, sent, target: previous, revision: 0, updatedAt: Date.now(),
+  }));
+  await render().load(async () => original, signal);
+  assert.deepEqual(Array.from(writes[0].ids), previous);
+  assert.equal(writes[0].revision, 0);
+  writes[0].reject(Object.assign(new Error('late'), { status: 409 }));
+  await wait();
+  assert.deepEqual(Array.from(writes[1].previous), sent);
+  assert.equal(writes[1].revision, 1);
+  writes[1].resolve({ ids: previous, revision: 2 });
+  await wait();
+  assert.equal(recovery.size, 0);
+  assert.equal(render().orders['6'].revision, 2);
+});
+test('a second close during recovery keeps the intermediate drop from the first tab', async () => {
+  const { render, original, writes, signal, recovery, states, wait } = collectionHarness();
+  const previous = [1, 2, 3], sent = [3, 2, 1], target = [1, 3, 2];
+  recovery.set('ft_order_pending:sample:6', JSON.stringify({ previous, sent, target, revision: 0, updatedAt: Date.now() }));
+  await render().load(async () => original, signal);
+  assert.equal(writes.length, 1);
+  states.length = 0; // Recovery POST interrupted. Only the first tab committed.
+  original.orders['6'] = { ids: sent, revision: 1 };
+  await render().load(async () => original, signal);
+  assert.equal(writes.length, 2);
+  assert.deepEqual(Array.from(writes[1].previous), sent);
+  assert.deepEqual(Array.from(writes[1].ids), target);
+  writes[1].resolve({ ids: target, revision: 2 });
+  await wait();
+  assert.equal(recovery.size, 0);
+});
+test('a draft from 3B waits for explicit retry on an untouched scope', async () => {
+  const { render, original, writes, signal, recovery } = collectionHarness();
+  const previous = [1, 2, 3], sent = [3, 2, 1];
+  recovery.set('ft_order_pending:sample:6', JSON.stringify({ previous, sent, target: sent }));
+  await render().load(async () => original, signal);
+  assert.equal(writes.length, 0);
+  assert.ok(render().orders['6'].failed);
+  render().refresh();
+  await render().load(async () => original, signal);
+  assert.equal(writes[0].revision, 0);
+  assert.deepEqual(Array.from(writes[0].ids), sent);
+});
+test('a partial order never hides or duplicates visible cards', () => {
+  const orders = { all: { ids: [8, 8, 92, 7] } };
+  const render = libraryHarness([7, 8, 9].map(id => ({ ...fixture, id })), {}, { orders });
+  assert.deepEqual(Array.from(render().grid.cells, cell => cell.id), [8, 7, 9]);
+});
+test('library order saves rapid drops in sequence, rejects stale reads and keeps folder membership separate', async () => {
+  const { render, original, writes, errors, recovery, signal, wait, states, saved, refreshes } = collectionHarness();
+  await render().load(async () => original, signal);
+  let reads = 0;
+  const pending = render().load(async () => ++reads === 1 ? original : {
+    ...original, orders: { ...original.orders, '6': saved([2, 3, 1]) },
+  }, signal);
+  render().reorder('6', [2, 1, 3]);
+  render().reorder('6', [2, 3, 1]);
+  assert.equal(writes.length, 1);
+  assert.deepEqual(JSON.parse([...recovery.values()][0]).target, [2, 3, 1]);
+  assert.deepEqual(render().orders['6'].ids, [2, 3, 1]);
+  writes[0].resolve(saved([2, 1, 3]));
+  await wait();
+  assert.deepEqual(writes[1].previous, [2, 1, 3]);
+  assert.deepEqual(render().orders['6'].ids, [2, 3, 1]);
+  writes[1].resolve(saved([2, 3, 1]));
+  await pending;
+  assert.equal(reads, 2);
+  assert.equal(recovery.size, 0);
+  render().reorder('6', [2, 3, 1]);
+  assert.equal(writes.length, 2);
+  render().reorder('6', [3, 2, 1]);
+  render().reorder('6', [1, 3, 2]);
+  writes[2].reject(new Error('offline'));
+  await wait();
+  assert.equal(writes.length, 3);
+  assert.equal(refreshes(), 0);
+  assert.equal(errors.length, 1);
+  assert.equal(render().orders['6'].failed, true);
+  assert.deepEqual(render().orders['6'].ids, [2, 3, 1]);
+  assert.equal(recovery.size, 1);
+  const afterOffline = { ...original, orders: { ...original.orders, '6': saved([2, 3, 1]) } };
+  await render().load(async () => afterOffline, signal); // Background download finished.
+  assert.equal(writes.length, 3);
+  assert.equal(render().orders['6'].failed, true);
+  states.length = 0; // New page, same browser storage.
+  await render().load(async () => ({ ...original, data_id: 'other' }), signal);
+  assert.equal(writes.length, 3);
+  await render().load(async () => afterOffline, signal);
+  assert.equal(writes.length, 3);
+  assert.equal(render().orders['6'].failed, true);
+  render().refresh();
+  await render().load(async () => afterOffline, signal);
+  assert.equal(writes.length, 4);
+  assert.deepEqual(writes[3].previous, [2, 3, 1]);
+  assert.deepEqual(Array.from(writes[3].ids), [1, 3, 2]);
+  // The previous page's first write landed after the new page loaded.
+  writes[3].reject(Object.assign(new Error('conflict'), { status: 409 }));
+  await wait();
+  assert.equal(writes.length, 5);
+  assert.deepEqual(Array.from(writes[4].previous), [3, 2, 1]);
+  assert.deepEqual(Array.from(writes[4].ids), [1, 3, 2]);
+  writes[4].resolve(saved([1, 3, 2]));
+  await wait();
+  assert.equal(recovery.size, 0);
+  render().replaceItem({ id: 1, folder_id: null });
+  render().replaceItem({ id: 3, folder_id: null });
+  render().replaceItem({ id: 1, folder_id: 6 });
+  assert.deepEqual(Array.from(render().orders['6'].ids), [1, 2]);
+  assert.deepEqual(Array.from(render().orders.unclassified.ids), [3]);
+  assert.deepEqual(render().orders.all.ids, [3, 2, 1]);
+  render().replaceItem({ id: 4, folder_id: 6 });
+  assert.deepEqual(Array.from(render().orders.all.ids), [4, 3, 2, 1]);
+  assert.deepEqual(Array.from(render().orders['6'].ids), [4, 1, 2]);
 });
 test('thumbnail failure keeps image mounted and retry restores same primary URL', () => {
   const card = read('clean/CleanCard.tsx');
@@ -451,11 +879,16 @@ test('all business mutations route through existing API with original ids', () =
 test('removal only lists present assets and makes video deletion opt-in', () => {
   const text = read('clean/CleanLibrary.tsx');
   const source = text.slice(text.indexOf('function removalMessage'), text.indexOf('export function CleanLibrary'));
-  const context = { React: require('react'), storageSize: n => n + ' B' };
+  const context = { t: language.t, plural: language.plural, React: require('react'), storageSize: n => n + ' B' };
   vm.runInNewContext(transformSync(source, { loader: 'tsx' }).code, context);
   assert.equal(words(context.removalMessage({reports: 3, images: 2, cache_bytes: 56})), '保留 3 份研究报告和 2 张配图（含封面）。清理约 56 B 冗余分析缓存。');
   assert.equal(words(context.removalMessage({cache_bytes: 56})), '清理约 56 B 冗余分析缓存。');
   assert.equal(words(context.removalMessage({})), '');
+  try {
+    language.setLanguage('en');
+    assert.equal(words(context.removalMessage({reports: 1, images: 1})), 'Keep 1 report and 1 image (including covers).');
+    assert.equal(words(context.removalMessage({reports: 2, images: 2})), 'Keep 2 reports and 2 images (including covers).');
+  } finally { language.setLanguage('zh'); }
   assert.match(text, /removeFile: false/);
   assert.match(text, /dialog.removeFile \? dialog.usage.video\?\.token : undefined/);
 });
@@ -463,7 +896,7 @@ test('removal only lists present assets and makes video deletion opt-in', () => 
 test('report deletion warns only for the final report of a removed bookmark', () => {
   const text = read('clean/CleanReports.tsx');
   const source = text.slice(text.indexOf('function reportDeletionMessage'), text.indexOf('export function matchTranscriptSegment'));
-  const context = { React: require('react') };
+  const context = { t: language.t, React: require('react') };
   vm.runInNewContext(transformSync(source, { loader: 'tsx' }).code, context);
   const message = (...args) => words(context.reportDeletionMessage(...args));
   assert.match(message(false, 1), /视频收藏和可复用的分析缓存/);
@@ -471,35 +904,74 @@ test('report deletion warns only for the final report of a removed bookmark', ()
   assert.match(message(true, 1), /已移出收藏.*最后一份报告.*清理剩余分析数据/);
 });
 
+// Exercise the library's handlers and inspect the cells passed to the grid.
+// A bookmark outside the viewport no longer has a mounted card to traverse.
+function libraryHarness(items, api = {}, props = {}) {
+  const states = [];
+  let cursor = 0;
+  const hooks = {
+    useRef: current => states[cursor++] ??= { current },
+    useMemo: create => create(), useLayoutEffect() {}, useImperativeHandle() {},
+    useState(value) {
+      const i = cursor++;
+      if (!(i in states)) states[i] = value;
+      return [states[i], next => { states[i] = typeof next === 'function' ? next(states[i]) : next; }];
+    },
+  };
+  const filtering = { module: { exports: {} } };
+  vm.runInNewContext(transformSync(read('clean/filtering.ts'), { loader: 'ts', format: 'cjs' }).code, filtering);
+  const sorting = { module: { exports: {} } };
+  vm.runInNewContext(transformSync(read('librarySort.ts'), { loader: 'ts', format: 'cjs' }).code, sorting);
+  const libraryCode = transformSync(read('clean/CleanLibrary.tsx'), { loader: 'tsx', format: 'cjs', jsx: 'automatic' }).code;
+  const context = { module: { exports: {} }, window: { scrollY: 0 }, require: name => {
+    if (name === './i18n') return language;
+    if (name === 'react/jsx-runtime') return require(name);
+    if (name === 'react') return hooks;
+    if (name === '../api') return { api };
+    if (name === '../librarySort') return sorting.module.exports;
+    if (name === './filtering') return filtering.module.exports;
+    if (name === '../taskPresentation') return { taskForUrl: () => undefined };
+    if (name === './CleanControls') return { providers: [], Choice: 'Choice', SegmentedStrip: 'SegmentedStrip' };
+    if (name === 'motion/react') return { motion: { form: 'form' }, AnimatePresence: 'AnimatePresence' };
+    return new Proxy({}, { get: (_, key) => String(key) });
+  } };
+  vm.runInNewContext(libraryCode, context);
+  return () => {
+    cursor = 0;
+    const nodes = descendants(context.module.exports.CleanLibrary({
+      active: true, items, folders: [], tags: [], tasks: [], actions: {}, ...props,
+    }));
+    return {
+      grid: nodes.find(node => node.type === 'VirtualLibraryGrid').props,
+      sort: nodes.find(node => node.type === 'Choice' && node.props.label === '排序').props,
+      platform: nodes.find(node => node.type === 'SegmentedStrip' && node.props.ariaLabel === '平台筛选').props,
+    };
+  };
+}
+
 test('repeated resolve while pending replaces one bookmark without invalidating the library', async () => {
   const calls = [], replacements = [], refreshes = [];
   let finish;
   const response = new Promise(resolve => { finish = resolve; });
-  const libraryCode = transformSync(read('clean/CleanLibrary.tsx'), { loader: 'tsx', format: 'cjs', jsx: 'automatic' }).code;
-  const context = { module: { exports: {} }, require: name => {
-    if (name === 'react/jsx-runtime') return require(name);
-    if (name === 'react') return { useRef: current => ({ current }), useState: value => [value, () => {}], useLayoutEffect() {}, useImperativeHandle() {} };
-    if (name === '../api') return { api: { resolveBookmark: id => { calls.push(id); return response; } } };
-    if (name === '../librarySort') return { sortBookmarks: items => items };
-    if (name === './filtering') return { matchesFilters: () => true };
-    if (name === '../taskPresentation') return { taskForUrl: () => undefined };
-    if (name === './CleanControls') return { providers: [] };
-    return new Proxy({}, { get: (_, key) => String(key) });
-  } };
-  vm.runInNewContext(libraryCode, context);
-  const tree = context.module.exports.CleanLibrary({
-    items: [fixture, { ...fixture, id: 8 }], folders: [], tags: [], tasks: [], actions: {},
+  const render = libraryHarness([fixture, { ...fixture, id: 8 }], {
+    resolveBookmark: id => { calls.push(id); return response; },
+  }, {
     replaceItem: item => replacements.push(item), changed: () => refreshes.push(true), notify() {},
   });
-  const target = descendants(tree).find(node => node.type === 'CleanCard' && node.props.item.id === 8);
+  const target = render().grid.cells.find(cell => cell.id === 8).content;
+  assert.equal(target.type, 'CleanCard');
+  assert.equal(target.props.item.id, 8);
   target.props.onResolve();
-  target.props.onResolve();
+  const pending = render().grid.cells;
+  assert.deepEqual(Array.from(pending.filter(cell => cell.content.props.busy), cell => cell.id), [8]);
+  pending.find(cell => cell.id === 8).content.props.onResolve();
   const updated = { ...fixture, id: 8, author: 'Updated' };
   finish({ item: updated });
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(calls, [8]);
   assert.deepEqual(replacements, [updated]);
   assert.deepEqual(refreshes, []);
+  assert.ok(render().grid.cells.every(cell => !cell.content.props.busy));
 });
 
  test('library visual hierarchy preserves analysis/delete callbacks and restrained card components', () => {
@@ -519,7 +991,7 @@ test('repeated resolve while pending replaces one bookmark without invalidating 
 
 test('card folder layout is opt-in and passes sizing and accessible single-line labels to installed slots', () => {
   const code = transformSync(read('clean/CleanControls.tsx'), { loader: 'tsx', format: 'cjs', jsx: 'automatic' }).code;
-  const context = { module: { exports: {} }, require: name => name === 'react' ? { ...require(name), useRef: () => ({ current: null }) } : name === 'react/jsx-runtime' ? require(name) : new Proxy({}, { get: (_, key) => String(key) }) };
+  const context = { module: { exports: {} }, require: name => name === './i18n' ? language : name === 'react' ? { ...require(name), useRef: () => ({ current: null }) } : name === 'react/jsx-runtime' ? require(name) : new Proxy({}, { get: (_, key) => String(key) }) };
   vm.runInNewContext(code, context);
   const { Choice, FolderChoice } = context.module.exports;
   const folder = FolderChoice({ folders: [{ id: 9, name: '????????'.repeat(10) }], value: null, onChange() {}, cardLayout: true });
@@ -540,11 +1012,48 @@ test('card folder layout is opt-in and passes sizing and accessible single-line 
   assert.equal(defaults.find(node => node.type === 'HaloSelectContent').props.className, undefined);
 });
 
+test('download dock uses each saved format and phase, never a stale download message or an inferred legacy format', () => {
+  const tasksContext = { module: { exports: {} } };
+  vm.runInNewContext(transformSync(read('taskPresentation.ts'), { loader: 'ts', format: 'cjs' }).code, tasksContext);
+  const card = cardHarness();
+  const context = { module: { exports: {} }, require: name => {
+    if (name === './i18n') return language;
+    if (name === './CleanCard') return card;
+    if (name === '../taskPresentation') return tasksContext.module.exports;
+    if (name === 'react') return { useRef: current => ({ current }), useState: init => [typeof init === 'function' ? init() : init] };
+    if (name === 'react/jsx-runtime') return require(name);
+    return new Proxy({}, { get: (_, key) => String(key) });
+  } };
+  vm.runInNewContext(transformSync(read('clean/CleanDownloadDock.tsx'), { loader: 'tsx', format: 'cjs', jsx: 'automatic' }).code, context);
+  const base = { url: fixture.url, message: 'stale', status: 'running', percent: 100, files: [] };
+  const tasks = [
+    { ...base, id: 'r', phase: 'remuxing', download_format: 'original' },
+    { ...base, id: 't', phase: 'transcoding', download_format: 'editing_mp4' },
+    { ...base, id: 'old', status: 'completed', message: 'archive' },
+  ];
+  try {
+    for (const [locale, original, editing, remux, transcode] of [
+      ['zh', '原始音视频流', '剪辑兼容 MP4', '正在封装…', '正在转码…'],
+      ['en', 'Original streams', 'Edit-ready MP4', 'Remuxing…', 'Transcoding…'],
+    ]) {
+      language.setLanguage(locale);
+      const dock = context.module.exports.CleanDownloadDock({ open: true, bookmarks: [], downloads: { tasks }, actions: {} });
+      const [r, t, old] = descendants(dock).filter(node => node.type === 'article').map(words);
+      assert.ok(r.includes(original) && r.includes(remux) && !r.includes(editing));
+      assert.ok(t.includes(editing) && t.includes(transcode) && !t.includes(original));
+      assert.doesNotMatch(r + t, /stale|100%/);
+      assert.ok(old.includes('archive') && !old.includes(original) && !old.includes(editing));
+    }
+  } finally { language.setLanguage('zh'); }
+});
+
 test('discover and library render the same track progress and processing state', () => {
   const { CleanCard } = cardHarness();
   for (const task of [
     { status: 'running', phase: 'downloading', percent: 24.5, is_estimate: true },
     { status: 'running', phase: 'merging', percent: 100 },
+    { status: 'running', phase: 'remuxing', percent: 100 },
+    { status: 'running', phase: 'transcoding', percent: 100 },
     { status: 'queued', percent: 100 },
   ]) {
     const progress = library => descendants(CleanCard({ library, item: fixture, folders: [], actions: {}, task }))
@@ -556,7 +1065,7 @@ test('discover and library render the same track progress and processing state',
 test('report usage preserves totals and only identifies reasoning from explicit fields', () => {
   const text = read('clean/CleanReports.tsx');
   const source = text.slice(text.indexOf('function formatTokenCount'), text.indexOf('function ReaderPrefsBar'));
-  const context = {};
+  const context = { t: language.t };
   vm.runInNewContext(transformSync(source, { loader: 'ts' }).code, context);
   const summary = context.formatUsageSummary;
   const usage = { total_tokens: 51117, prompt_tokens: 37090, completion_tokens: 4393 };
@@ -583,7 +1092,7 @@ test('report reader and report index remove demo placeholders and stay safe agai
 test('folder identity safely renders all persistent icon/color pairs and unknown legacy values', () => {
   function loadSource(path, imports) {
     const code = transformSync(read(path), { loader: 'tsx', format: 'cjs', jsx: 'automatic' }).code;
-    const context = { module: { exports: {} }, require: name => imports[name] ?? require(name) };
+    const context = { module: { exports: {} }, require: name => name === './i18n' ? language : imports[name] ?? require(name) };
     vm.runInNewContext(code, context);
     return context.module.exports;
   }
@@ -608,6 +1117,20 @@ test('folder identity safely renders all persistent icon/color pairs and unknown
   assert.equal(empty.props.children[0].props['data-color'], undefined);
 });
 
+
+test('download actions follow the current platform and the link verdict', () => {
+  const { CleanCard } = cardHarness();
+  const props = { item: fixture, folders: [], actions: { downloadSources: ['youtube'] }, onSave() {} };
+  assert.match(words(CleanCard(props)), /下载/);
+  const preview = words(CleanCard({ ...props, downloadAllowed: false }));
+  assert.doesNotMatch(preview, /下载/);
+  assert.match(preview, /收藏/);
+  const library = words(CleanCard({ ...props, library: true, actions: { downloadSources: [] } }));
+  assert.match(library, /平台设置/);
+  assert.doesNotMatch(library, /重新下载/);
+  const note = { ...fixture, source: 'xiaohongshu', url: 'https://xhslink.com/a/abc' };
+  assert.doesNotMatch(words(CleanCard({ ...props, item: note, downloadAllowed: true })), /下载/);
+});
 
 test('library card highlights as a group and tag filtering never dispatches download', () => {
   const { CleanCard } = cardHarness();
@@ -730,6 +1253,7 @@ test('exportReportFile sanitizes filenames, honors native Save As picker cancell
   let fetchCalls = 0;
   let written = null;
   let pickerMode = 'cancel';
+  const descriptions = [];
   const context = {
     module: { exports: {} },
     DOMException,
@@ -741,6 +1265,7 @@ test('exportReportFile sanitizes filenames, honors native Save As picker cancell
     window: {
       setTimeout,
       showSaveFilePicker: async opts => {
+        descriptions.push(opts.types[0].description);
         if (pickerMode === 'cancel') throw new DOMException('cancelled', 'AbortError');
         return {
           name: opts.suggestedName,
@@ -752,6 +1277,7 @@ test('exportReportFile sanitizes filenames, honors native Save As picker cancell
       },
     },
     require: name => {
+    if (name === './i18n') return language;
       if (name === '../api') {
         return {
           ApiError: class ApiError extends Error {},
@@ -769,6 +1295,11 @@ test('exportReportFile sanitizes filenames, honors native Save As picker cancell
   const cancelled = await exportReportFile({ id: 12, title: '测试报告' }, 'pdf');
   assert.equal(cancelled.saved, false);
   assert.equal(cancelled.cancelled, true);
+  try {
+    language.setLanguage('en');
+    for (const format of ['md_zip', 'md', 'pdf']) await exportReportFile({ id: 12, title: '中文报告' }, format);
+    assert.deepEqual(descriptions, ['PDF 文档', 'Markdown report with images (ZIP)', 'Markdown document', 'PDF document']);
+  } finally { language.setLanguage('zh'); }
   assert.equal(fetchCalls, 0);
 
   pickerMode = 'save';
@@ -814,7 +1345,7 @@ test('library card missing_download exposes relink and retry download actions wi
 test('snapshot transcript hits select the exact or nearest line, including adjacent seconds', () => {
   const text = read('clean/CleanReports.tsx');
   const source = text.slice(text.indexOf('function matchTranscriptSegment'), text.indexOf('export function CleanReports'));
-  const context = {};
+  const context = { t: language.t };
   vm.runInNewContext(transformSync(source, { loader: 'ts' }).code, context);
   const rows = [{ id: 1, start_seconds: 0 }, { id: 2, start_seconds: 1 }];
   const match = context.matchTranscriptSegment;
@@ -828,7 +1359,7 @@ test('snapshot transcript hits select the exact or nearest line, including adjac
 test('analysis dock maps backend streaming phase names and Clean CSS scopes user-select safely', () => {
   const dock = read('clean/CleanAnalysisDock.tsx');
   const source = dock.slice(dock.indexOf('function phaseLabel'), dock.indexOf('type AnalysisDockProps'));
-  const context = {};
+  const context = { t: language.t };
   vm.runInNewContext(transformSync(source, { loader: 'ts' }).code, context);
   const label = context.phaseLabel;
   assert.equal(label({ status: 'running', phase: 'preprocessing' }), '镜头切分与关键帧抽样');

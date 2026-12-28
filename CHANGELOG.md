@@ -2,7 +2,9 @@
 
 [返回首页](README.md) · [English](README.en.md) · [全部版本与安装包](https://github.com/panlus/FrameTrace/releases)
 
-## 1.2.0 · 候选版
+## 1.2.0 · 拖动卡片排序、剪辑兼容 MP4 和中英文界面
+
+**2026-12-28** · [下载 1.2.0 与查看校验清单](https://github.com/panlus/FrameTrace/releases/tag/v1.2.0) · Windows x64 正式版 / macOS 预览版
 
 - 在资料库长按卡片即可拖动。全部、未分类和各收藏夹分别保存顺序，切换时间视图保留自定义顺序。
 - 可切换「中文 / English」。窄屏下调整了任务、报告和下载设置的按钮布局。

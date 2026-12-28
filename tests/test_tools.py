@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from frametrace.downloads import DownloadManager
 from frametrace.storage import LibraryStore
+from frametrace.sources import SOURCES, SourceError
 from frametrace.tools import Resolver
 from tests.helpers import video, workspace_temp
 
@@ -45,22 +46,26 @@ class ExtractionTests(unittest.TestCase):
                 self.assertIsNone(data["items"][0]["thumbnail_url"])
                 self.assertTrue(data["message"])
 
-    def test_search_deduplicates_and_rejects_untrusted_result_url(self):
-        good = {"title": "Source result", "webpage_url": video()["url"]}
-        metadata = {"entries": [good, good, {"title": "Bad", "webpage_url": "file:///C:/secret"}, None]}
-        with patch("frametrace.tools.subprocess.run", return_value=subprocess.CompletedProcess([], 0, json.dumps(metadata), "")) as run:
-            data = Resolver("mock-yt-dlp").discover("camera lighting", "youtube")
-        self.assertEqual(run.call_args.args[0][-1], "ytsearch8:camera lighting")
-        self.assertEqual(len(data["items"]), 1)
-        self.assertEqual(data["status"], "results")
+    def test_keywords_never_invoke_extractor_or_platform_requests(self):
+        with patch("frametrace.tools.subprocess.run") as run, patch.object(Resolver, "resolve") as resolve:
+            for tool in (None, "mock-yt-dlp"):
+                resolver = Resolver(tool)
+                for source in SOURCES:
+                    for query in ("camera lighting", "镜头", "ytsearch8:camera", "bilisearch8:TD", "  ", "x" * 4097):
+                        with self.subTest(tool=tool, source=source, query=query[:20]), self.assertRaises(SourceError):
+                            resolver.discover(query, source)
+            run.assert_not_called()
+            resolve.assert_not_called()
 
-    def test_search_failure_contains_no_fake_results(self):
-        with patch("frametrace.tools.subprocess.run", return_value=subprocess.CompletedProcess([], 1, "", "Extractor unavailable")):
-            data = Resolver("mock-yt-dlp").discover("镜头", "bilibili")
-        self.assertEqual(data["status"], "error")
-        self.assertEqual(data["items"], [])
-        self.assertIn("Extractor unavailable", data["message"])
-        self.assertIn("search.bilibili.com", data["external_url"])
+    def test_failed_link_is_still_bookmarkable_without_search_fallback(self):
+        url = "https://www.bilibili.com/video/BV1xx411c7mD/"
+        with patch("frametrace.tools.subprocess.run", return_value=subprocess.CompletedProcess([], 1, "", "Extractor unavailable")) as run:
+            data = Resolver("mock-yt-dlp").discover(url, "youtube")
+        self.assertEqual(data["status"], "unverified")
+        self.assertEqual(data["external_url"], url)
+        self.assertEqual([item["url"] for item in data["items"]], [url])
+        self.assertEqual(run.call_count, 1)
+        self.assertEqual(run.call_args.args[0][-1], url)
 
 
 class DownloadTaskTests(unittest.TestCase):

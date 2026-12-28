@@ -1,4 +1,4 @@
-# FrameTrace 1.1.7 · 从源码运行与打包
+# FrameTrace 1.2.0 · 从源码运行与打包
 
 以下命令从仓库根目录执行。源码不包含 node_modules、前端 dist、外部工具、个人数据及历史快照。若只想试用，先看[安装说明](../README.md)。开发默认界面、整理收藏和阅读已有报告可从第一节开始。要复建完整发行包，请先准备第二节的外部组件，再执行第三、四节。版本号以 `frametrace/__init__.py` 为准。
 
@@ -29,11 +29,17 @@ bash setup-macos.command
 bash FrameTrace.command
 ```
 
-初始化脚本会尝试通过 Homebrew 安装缺少的工具，创建 `.venv`，检查 Cobalt 并询问是否安装分析和抖音组件。没有 Homebrew 时需自行准备 Python、yt-dlp、FFmpeg 和 Node.js。Cobalt 的 macOS 初始化检查要求 Node.js 22 或更高版本。此版尚未在 macOS 实机验证。
+初始化脚本会尝试通过 Homebrew 安装缺少的工具，创建 `.venv`，检查 Cobalt 并询问是否安装分析和抖音组件。没有 Homebrew 时需自行准备 Python、yt-dlp、FFmpeg 和 Node.js。Cobalt 的 macOS 初始化检查要求 Node.js 22 或更高版本。发行包的自动验证使用下方的原生 App，未覆盖这套旧版源码启动脚本。
+
+构建前端后可在 Windows 运行以下回归测试。完整的本地测试还依赖未随源码分发的历史快照和测试素材。
+
+```powershell
+& $python -B -m unittest tests.test_download_format tests.test_v114_updates tests.test_library_order tests.test_order_shutdown tests.test_discovery_messages tests.test_x_media
+```
 
 ## 2. 外部组件 / External tools
 
-Git 忽略了 `tools/` 下的本地运行时。请在全新工作目录中按需准备。复建与 1.1.7 内容一致的发行包时，Windows 需准备 Cobalt 源码，旧脚本模式另需 DTK 源码。安装版由 scripts/build_douyin.py 校验并安装 DTK 5.2.0，避免安装向导出现选项却缺少对应文件。
+Git 忽略了 `tools/` 下的本地运行时。请在全新工作目录中按需准备。复建与 1.2.0 内容一致的发行包时，Windows 需准备 Cobalt 源码，旧脚本模式另需 DTK 源码。安装版由 scripts/build_douyin.py 校验并安装 DTK 5.2.0，避免安装向导出现选项却缺少对应文件。
 
 ```sh
 git clone https://github.com/imputnet/cobalt.git tools/cobalt
@@ -65,17 +71,17 @@ Windows 发行包使用以下工具。下载后保留原始许可和版本信息
 
 ## 3. macOS 预览
 
-在 Actions → FrameTrace macOS preview → Run workflow 手动触发。两个标准运行器分别原生构建。工作流不发布 Release，不使用签名证书。源码调试用的旧脚本不参与 App 启动。
+在 Actions → FrameTrace macOS preview → Run workflow 手动触发。Apple 芯片用 `macos-26`，Intel 用 `macos-15-intel`，两者分别原生构建。工作流不发布 Release，不使用签名证书。源码调试用的旧脚本不参与 App 启动。
 
 在 Mac 上按第一节准备前端，使用 Xcode 命令行工具和 Python 3.12，在新目录中准备输入和输出。
 
 ```sh
 python3.12 -B scripts/mac_inputs.py mac-inputs
 python3.12 -B scripts/build_release.py --mac-inputs mac-inputs --out-dir mac-out
-python3.12 -B scripts/verify_macos.py mac-out/FrameTrace.dmg 1.1.7
+python3.12 -B scripts/verify_macos.py mac-out/FrameTrace.dmg 1.2.0
 ```
 
-输入脚本按架构校验 python-build-standalone、Node、ffmpeg-static 和 Cobalt 归档。构建还需访问 PyPI、npm 和 GitHub。核验脚本挂载、复制、推出映像，使用临时用户目录和受限 PATH 启动应用，检查前端、媒体工具、本地服务与退出。预览包仅临时签名，未公证。自动检查不覆盖真实站点、Gatekeeper 和人工体验。
+输入脚本按架构校验 python-build-standalone、Node、ffmpeg-static 和 Cobalt 归档。构建还需访问 PyPI、npm 和 GitHub。核验脚本挂载、复制、推出映像，使用临时用户目录和受限 PATH 启动应用，检查前端、媒体工具、本地服务与退出。预览包仅临时签名，未公证。还会检查 HTTPS、JavaScript 运行时和媒体转换。B 站和 YouTube 的线上解析仅作诊断，站点可能限制构建机访问。自动验证不覆盖个人设备上的 Gatekeeper 和人工操作。
 
 ## 4. 发行包 / Release
 
@@ -86,7 +92,7 @@ Windows 完整打包需要 Inno Setup 6 的 `ISCC.exe`。脚本会从默认位�
 ```powershell
 $base = & $python -c "import sys; print(sys.base_prefix)"
 & $python -B scripts/build_release.py --python-base $base --out-dir release
-Get-FileHash -Algorithm SHA256 -LiteralPath "release/FrameTrace-Setup-1.1.7.exe"
+Get-FileHash -Algorithm SHA256 -LiteralPath "release/FrameTrace-Setup-1.2.0.exe"
 ```
 
-核对生成的 release-manifest-1.1.7.json 中 Windows 安装包的字节数和 SHA-256。Windows 构建不产生 Mac 安装包。
+核对生成的 release-manifest-1.2.0.json 中 Windows 安装包的字节数和 SHA-256。Windows 构建只生成 EXE。正式发行时，三个安装包应来自同一 Git 提交。分别核验两个 DMG 和 EXE 的文件名、字节数和 SHA-256 后，再合并为随版本发布的校验清单。

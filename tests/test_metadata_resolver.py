@@ -158,12 +158,12 @@ class MetadataResolverTests(unittest.TestCase):
         self.assertIsNotNone(resolver.confirmed("https://vimeo.com/3"))
         self.assertIsNone(resolver.confirmed("https://internal.vimeo.com/3"))
 
-    def test_discovery_caches_extracted_results_but_not_title_only_rows(self):
+    def test_normalization_caches_extracted_results_but_not_title_only_rows(self):
         for metadata, expected in (({"title": "Flat", "webpage_url": YOUTUBE}, False), (extracted(formats=[{"url": "https://media.example/video"}]), True)):
-            with self.subTest(expected=expected), patch("frametrace.tools.subprocess.run", return_value=output({"entries": [metadata]})):
+            with self.subTest(expected=expected):
                 resolver = Resolver("mock")
-                result = resolver.discover("camera", "youtube")
-                self.assertEqual(result["items"][0]["verified"], expected)
+                items = resolver._normalize_entries([metadata], "youtube")
+                self.assertEqual(items[0]["verified"], expected)
                 self.assertEqual(resolver.confirmed(YOUTUBE) is not None, expected)
 
     def test_vimeo_discovery_is_now_supported_with_missing_tool_honest(self):

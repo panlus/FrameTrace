@@ -213,6 +213,8 @@ class VimeoDownloadTests(unittest.TestCase):
         url = "https://vimeo.com/123"
         item = request(self.server, "POST", "/api/library", video(url, source="vimeo"), 201)["item"]
 
+        self.manager.set_preferences("best", "original")  # This fixture mocks only the two extractor calls.
+
         class SuccessfulProcess(StreamFixture):
             returncode = 0
 

@@ -1,4 +1,4 @@
-﻿"""Offline fixed Bilibili public-detail and bounded search regressions."""
+"""Offline fixed Bilibili public-detail and bounded search regressions."""
 import io
 import json
 import subprocess
@@ -116,43 +116,43 @@ class BiliDetailTests(unittest.TestCase):
                 with self.assertRaises((ValueError, tools.SourceError)): tools._bili_public(url)
             build.assert_not_called(); run.assert_not_called()
 
-    def discover(self, entries, detail=None, source='bilibili', query='TD'):
+    def normalize(self, entries, detail=None, source='bilibili'):
         resolver = tools.Resolver('offline')
-        with patch.object(resolver, '_extract', return_value={'entries': entries}), patch.object(tools, '_bili_detail', **(detail or {'return_value': self.public()})) as api:
-            result = resolver.discover(query, source)
-        return result['items'], resolver, api
+        with patch.object(tools, '_bili_detail', **(detail or {'return_value': self.public()})) as api:
+            items = resolver._normalize_entries(entries, source)
+        return items, resolver, api
 
     def test_zero_one_seven_and_eight_original_candidates(self):
         for n in (0, 1, 7, 9):
             entries = [{'url': f'https://www.bilibili.com/video/av{i+123}/'} for i in range(n)]
-            items, resolver, api = self.discover(entries)
+            items, resolver, api = self.normalize(entries)
             self.assertEqual(len(items), min(n, 8)); self.assertEqual(api.call_count, min(n, 8))
             self.assertFalse(resolver._cache)
             self.assertTrue(all(not v['verified'] for v in items))
-        items, _, api = self.discover([None] * 8 + [{'url': AV}])
+        items, _, api = self.normalize([None] * 8 + [{'url': AV}])
         self.assertEqual(items, []); api.assert_not_called()
 
     def test_only_missing_fields_and_complete_cards_skip(self):
         original = {'url': AV, 'title': 'Original', 'uploader': 'Original author', 'duration': 0,
                     'upload_date': '20200101', 'description': 'Keep'}
-        items, resolver, api = self.discover([original])
+        items, resolver, api = self.normalize([original])
         self.assertEqual(items[0]['title'], 'Original'); self.assertEqual(items[0]['author'], 'Original author')
         self.assertEqual(items[0]['duration'], 0); self.assertEqual(items[0]['published_at'], '2020-01-01')
         self.assertEqual(items[0]['description_snippet'], 'Keep'); self.assertEqual(items[0]['thumbnail_url'], PIC)
         self.assertFalse(resolver._cache)
-        items, _, api = self.discover([dict(original, thumbnail=PIC)])
+        items, _, api = self.normalize([dict(original, thumbnail=PIC)])
         api.assert_not_called()
-        items, _, _ = self.discover([{'url': AV, 'thumbnail': PIC}])
+        items, _, _ = self.normalize([{'url': AV, 'thumbnail': PIC}])
         self.assertEqual(items[0]['title'], 'TD 中文 TouchDesigner')
 
     def test_first_failure_stops_and_keeps_all_links(self):
         entries = [{'url': f'https://www.bilibili.com/video/av{i+123}/'} for i in range(7)]
         for error in (HTTPError('', 412, '', {}, None), TimeoutError(), ValueError(),
                       subprocess.TimeoutExpired('worker', 2), HTTPError('', 500, '', {}, None)):
-            items, resolver, api = self.discover(entries, {'side_effect': error})
+            items, resolver, api = self.normalize(entries, {'side_effect': error})
             self.assertEqual(api.call_count, 1); self.assertEqual(len(items), 7)
             self.assertEqual(items[0]['title'], AV); self.assertFalse(resolver._cache)
-        items, _, api = self.discover(entries, {'side_effect': [self.public(), ValueError()]})
+        items, _, api = self.normalize(entries, {'side_effect': [self.public(), ValueError()]})
         self.assertEqual(api.call_count, 2)
         self.assertEqual(items[0]['title'], 'TD 中文 TouchDesigner')
         self.assertEqual(items[1]['title'], entries[1]['url'])
@@ -169,13 +169,14 @@ class BiliDetailTests(unittest.TestCase):
                       {'url': AV, 'original_url': 'https://127.0.0.1/'},
                       {'url': 'https://www.bilibili.com/cheese/play/ss123'},
                       {'url': AV, 'is_live': True}, {'url': AV, '_type': 'playlist'}):
-            items, _, api = self.discover([entry]); self.assertEqual(items, []); api.assert_not_called()
+            items, _, api = self.normalize([entry]); self.assertEqual(items, []); api.assert_not_called()
 
     def test_youtube_td_touch_designer_and_direct_links_no_api(self):
         yt = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'
         for query in ('TD', 'touch designer'):
-            items, _, api = self.discover([{'url': yt, 'title': 'Original', 'thumbnail': 'https://i.ytimg.com/a'}], source='youtube', query=query)
-            api.assert_not_called(); self.assertEqual(items[0]['title'], 'Original')
+            with patch.object(tools, '_bili_detail') as api, self.assertRaises(tools.SourceError):
+                tools.Resolver('offline').discover(query, 'youtube')
+            api.assert_not_called()
         for url in (AV, BV_URL, yt, 'https://vimeo.com/123456789'):
             resolver = tools.Resolver('offline')
             with patch.object(resolver, '_extract', return_value={'webpage_url': url, 'title': 'Direct'}), patch.object(tools, '_bili_detail') as api:

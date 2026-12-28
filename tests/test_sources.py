@@ -1,7 +1,6 @@
 import unittest
-from urllib.parse import parse_qs, urlsplit
 
-from frametrace.sources import SourceError, external_search_url, parse_video_url
+from frametrace.sources import SourceError, extract_share_url, parse_video_url
 
 
 class SourceParsingTests(unittest.TestCase):
@@ -57,26 +56,17 @@ class SourceParsingTests(unittest.TestCase):
             with self.subTest(url=url), self.assertRaises((SourceError, ValueError)):
                 parse_video_url(url)
 
-    def test_external_search_is_https_and_query_encoded(self):
-        query = "镜头 & lighting / ? #"
-        expected_hosts = {
-            "youtube": "www.youtube.com", "bilibili": "search.bilibili.com",
-            "vimeo": "vimeo.com", "douyin": "www.douyin.com",
-            "xiaohongshu": "www.xiaohongshu.com",
-        }
-        for source, host in expected_hosts.items():
-            with self.subTest(source=source):
-                result = external_search_url(source, query)
-                parts = urlsplit(result)
-                self.assertEqual(parts.scheme, "https")
-                self.assertEqual(parts.hostname, host)
-                self.assertEqual(parts.fragment, "")
-                self.assertNotIn(" ", result)
-                self.assertIn("%", result)
+    def test_keyword_and_search_prefixes_are_not_video_links(self):
+        for text in ("镜头 & lighting / ? #", "ytsearch8:camera", "bilisearch8:镜头"):
+            with self.subTest(text=text):
+                self.assertIsNone(extract_share_url(text))
+                with self.assertRaises(SourceError):
+                    parse_video_url(text)
 
-    def test_external_search_rejects_unknown_source(self):
-        with self.assertRaises((SourceError, ValueError)):
-            external_search_url("unknown", "test")
+    def test_share_copy_keeps_one_link_and_rejects_ambiguous_input(self):
+        link = "https://v.douyin.com/36ZhxPptzIA/"
+        self.assertEqual(extract_share_url(f"原创短片 {link} 复制此链接，打开抖音搜索！"), link)
+        self.assertIsNone(extract_share_url(f"分享 {link} 和 https://youtu.be/dQw4w9WgXcQ"))
 
 
 if __name__ == "__main__":

@@ -141,7 +141,8 @@ class LauncherAndTrayTests(unittest.TestCase):
             import pystray as real_pystray
 
             with patch.object(real_pystray, "Icon", FakeIcon), \
-                 patch("frametrace.launcher.open_app_window", return_value="app_window") as open_mock:
+                 patch("frametrace.launcher.open_app_window", return_value="app_window") as open_mock, \
+                 patch("frametrace.launcher._win32_app_window", side_effect=lambda *a, **kw: kw.get("close", False)):
                 sup.run_tray_or_wait(enable_tray=True, open_on_start=True)
 
             # Wait briefly for async shutdown thread to finish cleanup
@@ -154,20 +155,24 @@ class LauncherAndTrayTests(unittest.TestCase):
             self.assertIn("打开主界面", menu_texts)
             self.assertIn("打开数据与日志目录", menu_texts)
             self.assertIn("退出帧迹", menu_texts)
-            expected = sup.url + ("?desktop=" + srv.window_id if sys.platform == "win32" else "")
+            expected = sup.url + ("ft" + srv.window_id if sys.platform in ("win32", "darwin") else "")
             open_mock.assert_called_once_with(expected)
             fake_cobalt.close.assert_called_once()
             fake_douyin.close.assert_called_once()
             self.assertFalse(launcher.is_frametrace_alive(sup.port))
             self.assertIsNone(launcher.read_recorded_port(data_dir))
 
-    @unittest.skipUnless(sys.platform == "win32" and (WORKSPACE / "FrameTrace.exe").is_file(), "Requires compiled Windows FrameTrace.exe")
+    @unittest.skipUnless(sys.platform == "win32", "Requires Windows")
     def test_compiled_frametrace_exe_zero_console_launch_and_single_instance(self):
-        exe = WORKSPACE / "FrameTrace.exe"
+        exe = WORKSPACE / "FrameTrace Beta.exe"
+        if not exe.is_file():
+            exe = WORKSPACE / "FrameTrace.exe"
+        if not exe.is_file():
+            self.skipTest("Requires a compiled FrameTrace launcher")
         raw = exe.read_bytes()
         pe_offset = struct.unpack_from("<I", raw, 0x3C)[0]
         subsystem = struct.unpack_from("<H", raw, pe_offset + 24 + 68)[0]
-        self.assertEqual(subsystem, 2, "FrameTrace.exe must use WINDOWS_GUI subsystem (zero console window)")
+        self.assertEqual(subsystem, 2, f"{exe.name} must use WINDOWS_GUI subsystem (zero console window)")
 
         port = _free_port()
         with workspace_temp("v111-exe-") as tmp:
@@ -202,10 +207,10 @@ class LauncherAndTrayTests(unittest.TestCase):
                 time.sleep(0.1)
 
             try:
-                self.assertTrue(alive, "Background FrameTrace instance launched by FrameTrace.exe did not become healthy")
+                self.assertTrue(alive, f"Background FrameTrace instance launched by {exe.name} did not become healthy")
                 self.assertIsInstance(bg_pid, int)
 
-                # Re-running FrameTrace.exe must detect the running instance and exit 0 cleanly
+                # Re-running the launcher must detect the running instance and exit 0 cleanly
                 second = subprocess.run(
                     [str(exe), "--port", str(port), "--data-dir", str(data_dir), "--no-open",
                      "--no-tray", "--no-cobalt", "--no-douyin-api"],

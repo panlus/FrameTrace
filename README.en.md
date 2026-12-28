@@ -7,9 +7,9 @@
 
 Collect video references from 11 platforms, generate illustrated shot breakdowns and find scenes by a line of dialogue. **Saving a bookmark requires no AI or video download.**
 
-**FrameTrace 1.2.0 release candidate** adds manual ordering, two download formats and English controls. The public download links below still point to 1.1.7.
+**FrameTrace 1.2.0** lets you drag clips into order and switch between English and Chinese. New downloads use Edit-ready MP4 by default. You can also keep the original streams.
 
-**[Download the latest release · 1.1.7](https://github.com/panlus/FrameTrace/releases/latest)** · [Changelog (中文)](CHANGELOG.md) · [Report an issue](https://github.com/panlus/FrameTrace/issues) · [中文](README.md)
+**[Download the latest release · 1.2.0](https://github.com/panlus/FrameTrace/releases/latest)** · [Changelog (中文)](CHANGELOG.md) · [Report an issue](https://github.com/panlus/FrameTrace/issues) · [中文](README.md)
 
 ![FrameTrace 1.1.6 in dark mode showing eight references with folders and tags](docs/images/library.png)
 
@@ -19,16 +19,16 @@ Collect video references from 11 platforms, generate illustrated shot breakdowns
 
 **Before upgrading, quit FrameTrace and back up the entire `data/` folder and any custom download folder.** Versions 1.1.7 and 1.2.0 both use schema v12. The first launch of 1.2.0 initializes the custom order from your existing library. Version 1.1.6 cannot open the upgraded library. Keep your pre-upgrade backup in case you need to roll back.
 
-| Computer | Download 1.1.7 |
+| Computer | Download 1.2.0 |
 | --- | --- |
-| Windows x64 · stable | [Windows installer (.exe)](https://github.com/panlus/FrameTrace/releases/download/v1.1.7/FrameTrace-Setup-1.1.7.exe) |
-| macOS 14+ · Apple Silicon (M series) · preview | [Apple Silicon (arm64.dmg)](https://github.com/panlus/FrameTrace/releases/download/v1.1.7/FrameTrace-macOS-1.1.7-arm64.dmg) |
-| macOS 14+ · Intel · preview | [Intel (x86_64.dmg)](https://github.com/panlus/FrameTrace/releases/download/v1.1.7/FrameTrace-macOS-1.1.7-x86_64.dmg) |
+| Windows x64 · stable | [Windows installer (.exe)](https://github.com/panlus/FrameTrace/releases/download/v1.2.0/FrameTrace-Setup-1.2.0.exe) |
+| macOS 14+ · Apple Silicon (M series) · preview | [Apple Silicon (arm64.dmg)](https://github.com/panlus/FrameTrace/releases/download/v1.2.0/FrameTrace-macOS-1.2.0-arm64.dmg) |
+| macOS 14+ · Intel · preview | [Intel (x86_64.dmg)](https://github.com/panlus/FrameTrace/releases/download/v1.2.0/FrameTrace-macOS-1.2.0-x86_64.dmg) |
 
 <details>
 <summary>Installation, signatures and checksums</summary>
 
-Check your download against the [SHA-256 manifest](https://github.com/panlus/FrameTrace/releases/download/v1.1.7/release-manifest-1.1.7.json). Both platforms include the basic download tools.
+Check your download against the [SHA-256 manifest](https://github.com/panlus/FrameTrace/releases/download/v1.2.0/release-manifest-1.2.0.json). Both platforms include the basic download tools.
 
 - **Windows** — Run the unsigned installer, choose a writable folder and open FrameTrace 帧迹.
 - **Mac** — Check the chip or processor in About This Mac. Open the DMG, drag `FrameTrace.app` to Applications, eject the disk image and launch from Applications. The app has an ad hoc signature and no Developer ID signature. The DMG is unsigned. Neither is notarized by Apple, so macOS may block launch.
@@ -38,7 +38,7 @@ Check your download against the [SHA-256 manifest](https://github.com/panlus/Fra
 <details>
 <summary>Check for updates, roll back or migrate from the old Mac ZIP</summary>
 
-**Check for updates.** By default, FrameTrace checks GitHub for a stable release at most once every seven days. Use 设置 → 软件更新 to check manually or disable automatic checks. You decide when to download and install.
+**Check for updates.** By default, FrameTrace checks GitHub for a stable release at most once every seven days. Use Settings → Software updates to check manually or disable automatic checks. You decide when to download and install.
 
 **Upgrade.** Quit from the Windows system tray or Mac menu bar and back up your library. On Windows, run the new installer. On Mac, replacing the app keeps the same user data.
 
@@ -50,16 +50,22 @@ Check your download against the [SHA-256 manifest](https://github.com/panlus/Fra
 
 </details>
 
+## What’s new in 1.2.0
+
+To reorder clips in the Library, choose **Custom**, clear search and extra filters, then press and hold a thumbnail or an empty area of a card. Drop it to save or press Esc to cancel. Each folder, the full library and unfiled items remember separate orders.
+
+In **Settings → Video downloads**, choose a resolution limit and a download format independently. **Edit-ready MP4** is the default. It copies compatible streams and converts other tracks to H.264 video or AAC audio. Silent videos stay silent. Choose **Original streams** to keep the source codecs. Changes apply to new downloads. X and some other sources may return a higher resolution than requested.
+
+Choose **中文 / English** at the bottom left or in the top bar on smaller screens. Titles, notes, transcripts and existing reports keep their original language.
+
 ## Start with one clip
 
-To reorder clips in the Library, choose **Custom**, clear search and extra filters, then press and hold a thumbnail. Drop it to save or press Esc to cancel. Each folder, the full library and unfiled items remember separate orders.
-
-1. **Save a bookmark.** In Discover (发现), paste a video link or share text containing one link. Click 解析链接, then 收藏 on the result. In Library (资料库), choose a folder and add tags or notes. Discover does not search external sites by keyword.
-2. **Get the video.** In 资料库, click 下载 to download the clip. Downloads depend on permissions and network access. For a Douyin clip you have not downloaded, you can also click 关联本地视频 to link a local copy.
-3. **Install the analysis tools.** Open 设置 → 本地分析环境 to check, install or repair components and download the default speech model. You can also use 初始化本地 AI 分析环境 in the Windows Start menu or 安装或修复本地 AI… in the Mac menu bar.
-4. **Generate a report.** Go to 设置 → AI 模型与分析 API → 添加模型配置. Choose a provider and model, enter a key if required and click 添加并保存. On the clip card, click 分析 / 报告 → 开始深度分析.
-5. **Read and export.** Open 报告 → 阅读报告 to review timecodes and keyframes by chapter. Choose 导出报告 for plain Markdown, a Markdown ZIP with images or PDF. PDF export needs a local installation of Edge, Chrome or Chromium. You can also choose 浏览器打印.
-6. **Find a scene.** Click 全库检索 or press `Ctrl + K` on Windows or `⌘ K` on Mac to search notes, reports and transcripts. In the example library below, search for 浪尖 (wave crest) and click 直达章节 on the 蓝色浪尖的落点 result.
+1. **Save a bookmark.** In Discover, paste a video link or share text containing one link. Click Resolve link, then Bookmark on the result. In Library, choose a folder and add tags or notes. Discover does not search external sites by keyword.
+2. **Get the video.** In Library, click Download to download the clip. Downloads depend on permissions and network access. For a Douyin clip you have not downloaded, you can also click Link local video to link a local copy.
+3. **Install the analysis tools.** Open Settings → Local analysis to check, install or repair components and download the default speech model. You can also use 初始化本地 AI 分析环境 in the Windows Start menu or 安装或修复本地 AI… in the Mac menu bar.
+4. **Generate a report.** Go to Settings → AI models and API → Add model. Choose a provider and model, enter a key if required and click Add and save. On the clip card, click Analysis → Start analysis.
+5. **Read and export.** Open Reports → Read report to review timecodes and keyframes by chapter. Choose Export report for plain Markdown, a Markdown ZIP with images or PDF. PDF export needs a local installation of Edge, Chrome or Chromium. You can also choose Print.
+6. **Find a scene.** Click Search or press `Ctrl + K` on Windows or `⌘ K` on Mac to search notes, reports and transcripts. In the example library below, search for 浪尖 (wave crest) and click Open chapter on the 蓝色浪尖的落点 result.
 
 ![FrameTrace 1.1.6 report reader showing chapter timecodes and a blue fractal keyframe](docs/images/report.png)
 
@@ -68,7 +74,7 @@ To reorder clips in the Library, choose **Custom**, clear search and extra filte
 <details>
 <summary>Which links work on the 11 platforms?</summary>
 
-Open 支持的平台与设置 in Discover or Settings to check download requirements and installed tools.
+Open Platforms & settings in Discover or Settings to check download requirements and installed tools.
 
 | Platform | Link to paste |
 | --- | --- |
@@ -81,14 +87,14 @@ Open 支持的平台与设置 in Discover or Settings to check download requirem
 | Instagram, X / Twitter, Reddit | A public post with one video. Use native Reddit videos. Avoid galleries and links to other sites. |
 | TikTok, Pinterest | A full video page or a video Pin. Avoid profiles and boards. |
 
-For Bilibili and Vimeo, use the menu beside 下载 to choose a signed-in browser for one download. Optional Douyin credentials live in the local plain-text file `data/douyin_cookie.txt`. Keep it private.
+For Bilibili and Vimeo, use the menu beside Download to choose a signed-in browser for one download. Optional Douyin credentials live in the local plain-text file `data/douyin_cookie.txt`. Keep it private.
 
 </details>
 
 ## Find your library and exported files
 
 - **Library.** FrameTrace stores bookmarks, notes, keyframes, transcripts and reports locally. Windows uses `data/` under the installation folder by default. The Mac app uses `~/Library/Application Support/FrameTrace/data/`.
-- **Videos.** The default folder is `data/downloads/`. Changes under 设置 → 视频下载 apply to new downloads. If you move a video, use 文件已移走 → 重新关联本地文件… on its card to locate the file again.
+- **Videos.** The default folder is `data/downloads/`. Changes under Settings → Video downloads apply to new downloads. If you move a video, use Missing → Relink local file… on its card to locate the file again.
 - **Exports.** Choose a destination in the save dialog. If no dialog appears, check your browser’s downloads.
 
 <details>
@@ -101,9 +107,5 @@ Cloud analysis may send clip details, notes, transcripts, keyframes or compresse
 </details>
 
 Developed by Panlus Jing with AI. Original work © 2026 Panlus Jing under the [MIT license](LICENSE). [Third-party terms](THIRD-PARTY-NOTICES.md) apply, including MIT + Commons Clause for React Bits ShapeGrid and Stack.
-
-**1.2.0 source builds** show Beta in the title and navigation. Choose **中文 / English** at the bottom left or in the top bar on smaller screens. Titles, notes, transcripts and existing reports keep their original language.
-
-In **Settings**, choose a resolution limit and a download format independently. **Edit-ready MP4** is the default. It copies compatible streams and converts other tracks to H.264 video or AAC audio. Silent videos stay silent. Choose **Original streams** to keep the source codecs. Changes apply to new downloads. X and some other sources may return a higher resolution than requested.
 
 [Build and test guide (Chinese)](https://github.com/panlus/FrameTrace/blob/main/docs/BUILD.md) · [macOS preview builds](https://github.com/panlus/FrameTrace/actions/workflows/macos.yml)

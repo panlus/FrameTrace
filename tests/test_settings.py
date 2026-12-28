@@ -1,6 +1,7 @@
 """Offline v0.3 settings and card folder-assignment API regressions."""
 import http.client
 import json
+import os
 import stat
 import threading
 import unittest
@@ -29,6 +30,7 @@ class SettingsStoreTests(unittest.TestCase):
         self.assertTrue(result["settings"]["glow_enabled"])
         self.assertFalse(result["settings"]["reduced_motion"])
         self.assertEqual(result["settings"]["download_quality"], "best")
+        self.assertEqual(result["settings"]["download_format"], "editing_mp4")
         self.assertEqual(result["settings"]["subtitle_mode"], "none")
         self.assertEqual(result["settings"]["download_directory"], str(self.directory / "downloads"))
         self.assertEqual(result["settings"]["report_directory"], str(self.directory / "reports"))
@@ -46,6 +48,16 @@ class SettingsStoreTests(unittest.TestCase):
         self.assertEqual(self.store.get()["settings"]["download_quality"], "1080p")
         self.store.update(self.store.defaults)
         self.assertEqual(self.store.get()["settings"], self.store.defaults)
+
+    def test_existing_settings_gain_format_without_rewriting_preferences(self):
+        old = b'{"download_quality":"480p","glow_enabled":false}'
+        self.store.path.write_bytes(old)
+        settings = self.store.get()["settings"]
+        self.assertEqual((settings["download_quality"], settings["download_format"]), ("480p", "editing_mp4"))
+        self.assertEqual(self.store.path.read_bytes(), old)
+        self.store.update({"download_format": "original"})
+        reloaded = SettingsStore(self.directory, WORKSPACE).get()["settings"]
+        self.assertEqual(reloaded, {**settings, "download_format": "original"})
 
     def test_custom_paths_are_strings_only_and_never_opened(self):
         changed = self.store.update({"download_directory": "z:/Future Outputs/视频/", "report_directory": "Y:\\Research & Reports"})
@@ -69,6 +81,7 @@ class SettingsStoreTests(unittest.TestCase):
     def test_invalid_fields_types_and_cli_like_values_rejected(self):
         invalid = [{"unknown": True}, {"glow_enabled": 1}, {"reduced_motion": "false"},
                    {"download_quality": "--exec calc"}, {"download_quality": []},
+                   {"download_format": "mp4"}, {"download_format": None}, {"download_format": ["original"]},
                    {"subtitle_mode": "translated"}, {"subtitle_mode": {}},
                    {"subtitle_languages": "en,--exec"}, {"subtitle_languages": "zh.*"},
                    {"subtitle_languages": "en,,zh"}, {"subtitle_languages": None},
@@ -77,6 +90,27 @@ class SettingsStoreTests(unittest.TestCase):
             with self.subTest(values=values), self.assertRaises(ValueError):
                 self.store.update(values)
         self.assertFalse(self.store.path.exists())
+
+    def test_transient_windows_replace_denial_retries_and_preserves_prior_settings(self):
+        denied = PermissionError("busy")
+        denied.winerror = 5
+        replace = os.replace
+        with patch("frametrace.settings.os.replace") as move:
+            def briefly_busy(src, dst):
+                if move.call_count == 1:
+                    raise denied
+                return replace(src, dst)
+            move.side_effect = briefly_busy
+            self.store.update({"glow_enabled": False})
+            self.assertEqual(move.call_count, 2)
+        self.assertFalse(self.store.get()["settings"]["glow_enabled"])
+        before = self.store.path.read_bytes()
+        with patch("frametrace.settings.os.replace", side_effect=denied) as move:
+            with self.assertRaises(SettingsError):
+                self.store.update({"glow_enabled": True})
+            self.assertEqual(move.call_count, 3)
+        self.assertEqual(self.store.path.read_bytes(), before)
+        self.assertEqual(list(self.directory.iterdir()), [self.store.path])
 
     def test_atomic_replace_failure_retains_previous_valid_file(self):
         self.store.update({"glow_enabled": False})
@@ -146,6 +180,15 @@ class SettingsApiTests(unittest.TestCase):
             return response.status, json.loads(response.read())
         finally:
             connection.close()
+
+    def test_format_and_quality_update_independently(self):
+        manager = self.server.downloads
+        self.assertEqual(manager.download_format, "editing_mp4")
+        for key, value in (("download_format", "original"), ("download_quality", "720p")):
+            self.assertEqual(self.request("PATCH", "/api/settings", {key: value})[0], 200)
+        self.assertEqual((manager.download_format, manager.quality), ("original", "720p"))
+        self.assertEqual(self.request("PATCH", "/api/settings", {"download_format": "fake"})[0], 400)
+        self.assertEqual((manager.download_format, manager.quality), ("original", "720p"))
 
     def test_settings_get_patch_roundtrip_and_no_catalog_side_effects(self):
         status, initial = self.request("GET", "/api/settings")

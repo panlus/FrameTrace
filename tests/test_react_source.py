@@ -89,6 +89,7 @@ class ReactSourceContracts(unittest.TestCase):
                 self.assertIn(path, line)
                 if verb:
                     self.assertIn(f"'{verb}'", line)
+        self.assertRegex(text, r"reorder: [\s\S]*?\('/library/order', \{ method: 'POST', body, keepalive:")
         self.assertIn("!response.ok", text)
         self.assertIn("throw new ApiError", text)
         self.assertNotIn("/bookmarks", text)
@@ -198,8 +199,9 @@ class ReactSourceContracts(unittest.TestCase):
 
     def test_pinned_real_packages_and_build_order(self):
         package = json.loads((REACT / "package.json").read_text(encoding="utf-8"))
-        # Preserve baseline packages/scripts/devDependencies; allow only user-authorized M5.2 markdown deps.
-        authorized_m52_deps = {"react-markdown", "remark-gfm"}
+        # Keep the same approved versions as the virtual grid checks in halo_environment.mjs.
+        drag = {"@dnd-kit/dom": "0.5.4", "@dnd-kit/react": "0.5.4", "@tanstack/react-virtual": "3.15.4"}
+        approved = {"react-markdown", "remark-gfm", *drag}
         baseline = json.loads((ROOT / "tests/evidence-design-r2/baseline.json").read_text(encoding="utf-8"))
         with zipfile.ZipFile(ROOT / baseline["archive"]) as snapshot:
             old_pkg = json.loads(snapshot.read("react-ui/package.json").decode("utf-8"))
@@ -210,8 +212,11 @@ class ReactSourceContracts(unittest.TestCase):
         for dep, ver in old_pkg["dependencies"].items():
             self.assertEqual(package["dependencies"].get(dep), ver, dep)
         extra_deps = set(package["dependencies"]) - set(old_pkg["dependencies"])
-        self.assertEqual(extra_deps, authorized_m52_deps)
+        self.assertEqual(extra_deps, approved)
         cur_lock = json.loads((REACT / "package-lock.json").read_text(encoding="utf-8"))
+        for dep, version in drag.items():
+            self.assertEqual(package["dependencies"][dep], version)
+            self.assertEqual(cur_lock["packages"]["node_modules/" + dep]["version"], version)
         self.assertEqual(cur_lock["version"], old_lock["version"])
         self.assertEqual(cur_lock["packages"][""]["version"], old_lock["packages"][""]["version"])
         for dep, ver in old_lock["packages"][""]["dependencies"].items():

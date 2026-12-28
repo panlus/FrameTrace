@@ -61,6 +61,7 @@ class Stream107Tests(unittest.TestCase):
 
     def test_http_progress_before_exit_reset_merge_and_persist(self):
         with workspace_temp('stream107-') as tmp, serving(Path(tmp)) as owned:
+            owned.downloads.set_preferences("best", "original")  # PipeProcess emits placeholder bytes.
             owned.downloads.executable='mock-yt-dlp'
             made=[]
             def factory(*a,**kw):
@@ -156,6 +157,7 @@ class Stream107Tests(unittest.TestCase):
     def test_real_failure_after_progress_and_store_failure_never_complete(self):
         for store_failure in (False,True):
             with workspace_temp('failure107-') as tmp, serving(Path(tmp)) as owned:
+                owned.downloads.set_preferences("best", "original")  # Test publication errors without a media encoder.
                 owned.downloads.executable='mock';made=[]
                 def factory(*a,**kw):
                     p=PipeProcess(*a,**kw);made.append(p);return p

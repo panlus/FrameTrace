@@ -92,29 +92,24 @@ class MetadataProjectionTests(unittest.TestCase):
             self.assertEqual(result["status"], "unverified")
             self.assertIn("平台返回数据过大", result["message"])
 
-    def test_search_envelope_with_full_and_flat_results_for_both_platforms(self):
-        for source, prefix, url in (("youtube", "ytsearch8:", self.canonical), ("bilibili", "bilisearch8:", self.bili)):
+    def test_full_and_flat_fixture_normalization_for_both_platforms(self):
+        for source, url in (("youtube", self.canonical), ("bilibili", self.bili)):
             for full in (True, False):
                 with self.subTest(source=source, full=full):
                     entry = dict(self.metadata(url), original_url=url, formats=[{"url": "https://media.example/video"}]) if full else {"title": "Flat candidate", "webpage_url": url}
                     info = {"_type": "playlist", "entries": [entry]}
                     resolver = Resolver("mock")
                     with patch("frametrace.tools.subprocess.run", return_value=subprocess.CompletedProcess([], 0, json.dumps(info), "")) as run:
-                        result = resolver.discover("camera lighting", source)
-                    args = run.call_args_list[0].args[0]
-                    self.assertIn("--dump-single-json", args)
-                    self.assertNotIn("--print", args)
-                    self.assertEqual(args[-1], prefix + "camera lighting")
+                        items = resolver._normalize_entries([entry], source)
                     if source == "bilibili" and not full:
-                        self.assertEqual(run.call_count, 2)
-                        detail = run.call_args_list[1]
+                        self.assertEqual(run.call_count, 1)
+                        detail = run.call_args
                         self.assertEqual(detail.args[0][1:], ["-B", "-m", "frametrace.tools", "--bili-detail", parse_metadata_url(url)["url"]])
                         self.assertFalse(detail.kwargs["shell"])
                         self.assertLessEqual(detail.kwargs["timeout"], 2)
                     else:
-                        self.assertEqual(run.call_count, 1)
-                    self.assertEqual(result["status"], "results")
-                    self.assertEqual(result["items"][0]["verified"], full)
+                        run.assert_not_called()
+                    self.assertEqual(items[0]["verified"], full)
                     self.assertEqual(resolver.confirmed(url) is not None, full)
 
     def test_vimeo_cli_stays_unchanged(self):

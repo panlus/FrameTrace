@@ -40,6 +40,7 @@ class TikTokXiaohongshuMetadataTests(unittest.TestCase):
             "uploader": "rininfinite",
             "channel": "Creator Display",
             "duration": 324,
+            "formats": [{"ext": "mp4", "vcodec": "h264"}],
             "upload_date": "20261120",
             "description": "TikTok description excerpt",
             "thumbnail": TIKTOK_THUMB,

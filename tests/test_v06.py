@@ -17,8 +17,9 @@ class V06IntegrationTests(unittest.TestCase):
             self.assertEqual(library_state(server), before)
             result = request(server, 'GET', '/api/library?q=' + quote('城市光影'))
             self.assertEqual((result['total'], result['filtered']), (0, 0))
-            discover = request(server, 'GET', '/api/discover?source=bilibili&q=' + quote('城市光影'))
-            self.assertEqual(discover['items'], [])
+            discover = request(server, 'GET', '/api/discover?source=bilibili&q=' + quote('城市光影'), expected=400)
+            self.assertEqual(discover['error']['code'], 'invalid_input')
+            self.assertNotIn('external_url', discover)
             self.assertEqual(library_state(server), before)
 
     def test_folder_move_preserves_content_and_actual_counts_after_reopen(self):

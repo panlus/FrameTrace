@@ -1124,6 +1124,24 @@ class AnalyzeMultiModelApiTests(unittest.TestCase):
         self.assertIn("无旁白 / 纯视觉模式", calls[2]["payload"]["messages"][-1]["content"])
         self.assertEqual(report["facts"]["transcript_status"], "skipped_by_user")
 
+    def test_reasoning_accounting_follows_provider_fields_only(self):
+        from frametrace.ai_providers import _extract_usage, _extract_gemini_usage, _openai_responses_usage
+        from frametrace.analyze import _merge_usage
+
+        chat = _extract_usage({"completion_tokens": 60, "completion_tokens_details": {"reasoning_tokens": 30}, "total_tokens": 100})
+        responses = _openai_responses_usage({"output_tokens": 60, "output_tokens_details": {"reasoning_tokens": 30}, "total_tokens": 100})
+        gemini = _extract_gemini_usage({"candidatesTokenCount": 30, "thoughtsTokenCount": 30, "totalTokenCount": 100})
+        self.assertIs(chat["reasoning_in_output"], True)
+        self.assertIs(responses["reasoning_in_output"], True)
+        self.assertIs(gemini["reasoning_in_output"], False)
+        self.assertEqual(_merge_usage(chat, responses)["total_tokens"], 200)
+        self.assertIs(_merge_usage(chat, responses)["reasoning_in_output"], True)
+        self.assertNotIn("reasoning_in_output", _merge_usage(chat, gemini))
+        raw = _extract_usage({"reasoning_tokens": 9, "completion_tokens": 20})
+        self.assertNotIn("reasoning_in_output", raw)
+        self.assertNotIn("reasoning_in_output", _merge_usage(raw, responses))
+        self.assertNotIn("total_tokens", _merge_usage(raw, chat))
+
     def test_m532_minimax_universal_effort_sse_streaming_and_downgrade_chain(self):
         from unittest.mock import patch
         from frametrace.ai_providers import (
@@ -1145,9 +1163,10 @@ class AnalyzeMultiModelApiTests(unittest.TestCase):
         self.assertTrue(rec_mm)
         self.assertLessEqual(rank_mm, 20)
 
-        # 2. Gemini hidden thought tokens inferred via total - prompt - completion
+        # 2. A total may include other categories. Never infer reasoning from a gap.
         gem_usage = _extract_usage({"prompt_tokens": 37090, "completion_tokens": 4393, "total_tokens": 51117})
-        self.assertEqual(gem_usage["reasoning_tokens"], 9634)
+        self.assertNotIn("reasoning_tokens", gem_usage)
+        self.assertEqual(gem_usage["total_tokens"], 51117)
 
         # 3. Universal reasoning_effort on non-OpenAI/non-Gemini host + 400 downgrade chain:
         #    xhigh -> high -> strip reasoning_effort + strip stream_options + strip stream + strip image detail
