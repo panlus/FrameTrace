@@ -42,7 +42,7 @@ Check your download against the [SHA-256 manifest](https://github.com/panlus/Fra
 
 **Upgrade.** Quit from the Windows system tray or Mac menu bar and back up your library. On Windows, run the new installer. On Mac, replacing the app keeps the same user data.
 
-**To return from 1.2.0 to 1.1.7**, quit FrameTrace and back up your current files. Restore `data/settings.json` from your pre-upgrade backup. If you had no settings file before upgrading, move the newer file to your backup folder. Version 1.1.7 cannot read the new format setting or display custom ordering.
+**To return from 1.2.0 to 1.1.7**, quit FrameTrace and back up your current files. Saving any setting in 1.2.0 adds a field that prevents 1.1.7 from loading preferences, including your download folder. After reinstalling 1.1.7 and before opening it, restore only `data/settings.json` from the pre-upgrade backup. If it did not exist, move the newer settings file to a backup folder. Keep your current library and reports. Version 1.1.7 does not display custom ordering.
 
 **To return to 1.1.6**, quit FrameTrace, save a separate copy of your newer data, reinstall 1.1.6 and restore the backup you made before upgrading. Reinstalling the older app alone cannot roll back the library. Your earlier backup will lack any changes made since the upgrade.
 

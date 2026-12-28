@@ -4,7 +4,9 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -18,6 +20,116 @@ def run(*args, **kwargs):
     subprocess.run(args, check=True, timeout=kwargs.pop("timeout", 180), **kwargs)
 
 
+def check_runtime(root):
+    # Exercise the signed Node executable with the same default snapshot as yt-dlp.
+    node = root / "runtime/node/bin/node"
+    if subprocess.check_output([node, "-e", "console.log(1 + 1)"], timeout=15).strip() != b"2":
+        raise RuntimeError("Bundled Node failed to evaluate JavaScript")
+    print("Bundled Node executed JavaScript with default snapshot.", flush=True)
+
+    # Missing or empty bundled trust store is a packaging failure. Remote outages are diagnostic.
+    context = ssl.create_default_context(cafile=os.environ["SSL_CERT_FILE"])
+    if not context.cert_store_stats()["x509_ca"]:
+        raise RuntimeError("No trusted CA in bundled certifi")
+    conn = http.client.HTTPSConnection("api.github.com", timeout=10, context=context)
+    try:
+        conn.request("HEAD", "/", headers={"User-Agent": "FrameTrace"})
+        print("Bundled Python HTTPS verified, HTTP", conn.getresponse().status, flush=True)
+    except (OSError, http.client.HTTPException) as exc:
+        print(f"::warning::Bundled Python HTTPS unverified exception={type(exc).__name__}", flush=True)
+    finally:
+        conn.close()
+
+
+def check_conversions(ff, work):
+    from fractions import Fraction
+    from frametrace.download_format import editing_copy, inspect_tracks
+
+    def convert(name, *args):
+        case = work / name
+        case.mkdir()
+        source = case / "input.mkv"
+        run(ff, "-v", "error", "-f", "lavfi", "-i", *args, source)
+        media = editing_copy(source, ff, lambda args, output, phase: run(*args))
+        run(ff, "-v", "error", "-xerror", "-i", media, "-map", "0:v:0", "-map", "0:a?", "-f", "null", "-")
+        return media
+
+    odd = convert("odd", "testsrc=s=161x91:r=24:d=0.25,format=yuv420p", "-c:v", "libvpx-vp9")
+    if inspect_tracks(odd, ff).size != (162, 92):
+        raise RuntimeError("Unexpected odd-size VP9 conversion dimensions")
+    print("VP9 161x91 converted and decoded at 162x92.", flush=True)
+
+    media = convert("opus", "testsrc2=s=128x96:r=30000/1001:d=1",
+                    "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo:d=1",
+                    "-c:v", "libx264", "-bf", "3", "-c:a", "libopus", "-avoid_negative_ts", "disabled")
+    data = json.loads(subprocess.check_output([
+        ff.with_name("ffprobe" + ff.suffix), "-v", "error", "-select_streams", "v", "-count_frames",
+        "-show_entries", "stream=time_base,avg_frame_rate,nb_read_frames,has_b_frames:packet=pts,dts,duration",
+        "-of", "json", media], timeout=15))
+    video, packets = data["streams"][0], data["packets"]
+    step = Fraction(1001, 30000) / Fraction(video["time_base"])
+    # Packet durations alone can be constant even when actual timestamps alternate 33/34 ms.
+    dts = [p["dts"] for p in packets]
+    if (not video["has_b_frames"] or video["nb_read_frames"] != "30" or video["avg_frame_rate"] != "30000/1001"
+            or sorted(p["pts"] for p in packets) != [i * step for i in range(30)]
+            or any(b - a != step for a, b in zip(dts, dts[1:]))
+            or any(p["duration"] != step for p in packets)
+            or len(inspect_tracks(media, ff).audio) != 1):
+        raise RuntimeError(f"Incorrect H.264 + Opus conversion timing: {video}, {packets[:4]}")
+    print("H.264 + Opus to AAC passed: 30 frames including B-frames at 30000/1001, PTS/DTS and decode.", flush=True)
+
+
+def check_public_clips(exe, ff, download):
+    from unittest.mock import patch
+    from frametrace import tools
+    from frametrace.download_format import inspect_tracks
+
+    # Observe the original extraction once. Never publish stderr, URLs or exception text.
+    classify = tools._extract_error
+
+    def label(value):
+        return value if isinstance(value, str) and re.fullmatch(r"[a-z_]{1,48}", value) else "unknown"
+
+    def observe(stderr, source):
+        nonlocal detail
+        if match := re.search(r"\bHTTP (?:Error )?([45][0-9]{2})\b", stderr, re.I):
+            detail = "http_" + match[1]
+        elif re.search(r"certificate[_ ]verify[_ ]failed|certificate verification|SSLCertVerificationError", stderr, re.I):
+            detail = "certificate"
+        elif re.search(r"\b(?:SSL|TLS)\b", stderr, re.I):
+            detail = "tls"
+        elif re.search(r"getaddrinfo failed|name resolution|nodename nor servname|failed to resolve", stderr, re.I):
+            detail = "dns"
+        elif re.search(r"no supported JavaScript runtime|challenge solving failed", stderr, re.I):
+            detail = "javascript"
+        return classify(stderr, source)
+
+    for platform, url in (("bilibili", "https://www.bilibili.com/video/BV1xZ4y1G7VC"),
+                          ("youtube", "https://www.youtube.com/watch?v=jNQXAC9IVRw")):
+        stage, detail = "discovery", "none"
+        try:
+            with patch.object(tools, "_extract_error", observe):
+                meta = tools.Resolver(exe).discover(url, platform)
+            if meta["status"] != "resolved":
+                code = label(meta.get("error_code"))
+                print(f"::warning::{platform} stage={stage} status={label(meta['status'])} error_code={code} detail={detail}",
+                      flush=True)
+                if code == "tool_missing":
+                    raise RuntimeError("Missing bundled extractor")
+                continue
+            print(platform, "public clip: status=resolved", flush=True)
+            stage = "download"
+            tracks = inspect_tracks(download(url, "editing_mp4"), ff)
+            if not tracks.mp4 or tracks.needs_encoding:
+                raise RuntimeError("Unexpected editing copy")
+            print(platform, "public clip: downloaded and decoded", tracks.size, flush=True)
+        except (tools.ToolError, TimeoutError) as exc:
+            print(f"::warning::{platform} stage={stage} status=failed exception={type(exc).__name__} "
+                  f"error_code={label(getattr(exc, 'code', 'timed_out'))}", flush=True)
+        except Exception as exc:
+            raise RuntimeError(f"{platform} stage={stage} exception={type(exc).__name__}") from None
+
+
 def check_components(root, home, version):
     """Only the fixture URL and the simulated GitHub response are substituted."""
     from functools import partial
@@ -27,12 +139,13 @@ def check_components(root, home, version):
 
     from frametrace import __version__, downloads, updates
     from frametrace.download_format import editing_copy, inspect_tracks
-    from frametrace.tools import Resolver, find_yt_dlp
+    from frametrace.tools import ToolError, find_yt_dlp
 
     exe, ff = find_yt_dlp(root), downloads.find_ffmpeg()
     if __version__ != version or not exe or not ff or Path(exe).parent != root / "tools" or ff.parent != root / "tools":
         raise RuntimeError("Unexpected build version or non-bundled media tools")
     print(subprocess.check_output([ff, "-version"], text=True).splitlines()[0], flush=True)
+    check_runtime(root)
     work = home / "media-check"
     work.mkdir()
     major, minor, patchlevel = updates.version_tuple(version)
@@ -61,6 +174,8 @@ def check_components(root, home, version):
         else:
             manager.cancel(task["id"])
             raise TimeoutError("Download timed out")
+        if item["status"] == "failed":
+            raise ToolError("Queue download failed", item.get("error_code") or "download_failed")
         if item["status"] != "completed" or len(item["files"]) != 1 or item["download_format"] != mode:
             raise RuntimeError(f"Unexpected {mode} queue result")
         file = manager.directory / item["files"][0]
@@ -128,21 +243,8 @@ def check_components(root, home, version):
                 raise RuntimeError(f"Unexpected MP4 for {audio}")
         print("24 fps H.264 with AAC or converted PCM decoded successfully.", flush=True)
 
-        # Network access depends on the runner. Log only the stage, not URLs or extractor output.
-        for platform, url in (("bilibili", "https://www.bilibili.com/video/BV1xZ4y1G7VC"),
-                              ("youtube", "https://www.youtube.com/watch?v=jNQXAC9IVRw")):
-            stage = "discovery"
-            try:
-                meta = Resolver(exe).discover(url, platform)
-                if meta.get("status") != "resolved":
-                    raise RuntimeError()
-                stage = "download"
-                tracks = inspect_tracks(download(url, "editing_mp4"), ff)
-                if not tracks.mp4 or tracks.needs_encoding:
-                    raise RuntimeError()
-                print(platform, "public clip: discovered, downloaded and decoded", tracks.size)
-            except Exception:
-                print(f"::warning::{platform} public clip diagnostic unverified at {stage}")
+        check_conversions(ff, work)
+        check_public_clips(exe, ff, download)
     finally:
         manager.close()
 

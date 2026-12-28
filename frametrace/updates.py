@@ -5,6 +5,7 @@ import re
 import sys
 import time
 from pathlib import Path
+from urllib.request import HTTPSHandler, OpenerDirector, ProxyHandler, Request
 
 from . import __version__
 from .settings import SettingsStore
@@ -21,11 +22,14 @@ def version_tuple(tag):
 
 
 def latest_release():
-    connection = http.client.HTTPSConnection("api.github.com", timeout=5)
-    try:
-        connection.request("GET", f"/repos/{REPOSITORY}/releases/latest",
-                           headers={"Accept": "application/vnd.github+json", "User-Agent": "FrameTrace"})
-        response = connection.getresponse()
+    # Use the environment/system proxy and HTTPS only. No redirect handler:
+    # inspect every HTTP status ourselves without following a Location header.
+    opener = OpenerDirector()
+    opener.add_handler(ProxyHandler())
+    opener.add_handler(HTTPSHandler())
+    request = Request(f"https://api.github.com/repos/{REPOSITORY}/releases/latest",
+                      headers={"Accept": "application/vnd.github+json", "User-Agent": "FrameTrace"})
+    with opener.open(request, timeout=10) as response:
         if response.status == 404:
             return None
         if response.status != 200:
@@ -34,8 +38,6 @@ def latest_release():
         if len(raw) > LIMIT:
             raise ValueError("Oversized GitHub response")
         return json.loads(raw.decode("utf-8"))
-    finally:
-        connection.close()
 
 
 def release_link(tag, asset=False):
@@ -114,13 +116,19 @@ class UpdateStore(SettingsStore):
                 if body["action"] == "auto" and (not state["enabled"] or
                         (state["attempt"] and now - state["attempt"] < 7 * DAY)):
                     return self.status()
-                # Reserve the interval before I/O, including process interruption and failures.
-                self.update({"attempt": now, "result": "error", "notes": "", "tag": "", "platform": ""})
+                # Throttle even interrupted checks without discarding a known update.
+                self.update({"attempt": now})
                 try:
                     result = release_result(latest_release())
                     result.get("notes", "").encode("utf-8")
                 except (OSError, http.client.HTTPException, ValueError, TypeError, RecursionError):
-                    return self.status()
+                    cached = self.status()
+                    if cached["status"] == "available":
+                        # Report this failure but keep the notification and download usable.
+                        return dict(cached, status="error")
+                    result = {"result": "error"}
+                if result["result"] != "ok":
+                    result.update(notes="", tag="", platform="")
                 self.update(result)
             elif isinstance(body, dict) and set(body) == {"action", "enabled"} and body["action"] == "enable":
                 self.update({"enabled": body["enabled"]})

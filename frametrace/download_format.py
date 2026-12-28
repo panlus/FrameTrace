@@ -1,6 +1,7 @@
 """Plan an editing copy from actual streams, without changing source selection."""
 import json
 import math
+import re
 import subprocess
 from dataclasses import dataclass
 from fractions import Fraction
@@ -124,44 +125,55 @@ def editing_copy(source: Path, ffmpeg: Path, run) -> Path:
     output = checked_path(source.with_name("media.edit.mp4"))
     if output.exists():
         raise ToolError(CONVERSION_ERROR, "format_conversion")
-    args = [str(ffmpeg), "-nostdin", "-v", "error", "-xerror", "-n", *LOCAL_INPUT,
-            "-noautorotate", "-i", str(source), "-map", f"0:{before.video}"]
-    for index, _ in before.audio:
-        args.extend(["-map", f"0:{index}"])
-    args.extend(["-c:v", "copy"] if before.copy_video else [
-        "-c:v", "libx264", "-crf", "18", "-preset", "veryfast", "-pix_fmt", "yuv420p",
-        "-fps_mode:v", "passthrough"])
+    inputs = [str(ffmpeg), "-nostdin", "-v", "error", "-xerror", "-n", *LOCAL_INPUT,
+              "-noautorotate", "-i", str(source)]
+    audio_map = [arg for index, _ in before.audio for arg in ("-map", f"0:{index}")]
+    audio_options = []
+    for index, (_, compatible) in enumerate(before.audio):
+        audio_options.extend([f"-c:a:{index}", "copy"] if compatible else
+                             [f"-c:a:{index}", "aac", f"-b:a:{index}", "192k"])
+    expected_size = before.size
+    video_options = ["-c:v", "copy"]
+    if not before.copy_video:
+        video_options = ["-c:v", "libx264", "-crf", "18", "-preset", "veryfast",
+                         "-pix_fmt", "yuv420p", "-fps_mode:v", "passthrough"]
+        expected_size = tuple(dim + dim % 2 for dim in before.size)
+        if expected_size != before.size:
+            # Keep every source pixel. Only the right or bottom edge may grow by one.
+            video_options.extend(["-vf", f"format=yuv444p,pad={expected_size[0]}:{expected_size[1]}:0:0"])
     time_base = _fixed_time_base(source, ffmpeg, before)
     if time_base:
-        # Avoid alternating 33/34 ms frames being interpreted as 29.9587 fps in Premiere.
+        # Only a verified zero-based video grid can use this correction. Preserve AAC priming
+        # instead of moving video to the nearest frame after a negative audio start.
+        inputs.append("-copyts")
         rate = 1 / Fraction(time_base)
         try:
             version = subprocess.check_output([str(ffmpeg), "-version"], timeout=5,
                                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except (OSError, subprocess.SubprocessError):
             raise ToolError(CONVERSION_ERROR, "format_conversion") from None
-        if version.startswith(b"ffmpeg version 6."):
-            # Negative AAC priming timestamps must not shift a zero-based video off its grid.
-            args.append("-copyts")
-        if version.startswith(b"ffmpeg version 6.0"):
-            # When audio is encoded, 6.0 can feed the filter milliseconds instead of MP4 ticks.
-            # In that case keep the original packet timing rather than risk rounding DTS twice.
+        if re.match(rb"ffmpeg version n?6\.0(?!\d)", version):
+            # In 6.0 a pending audio encoder can leave setts in input milliseconds.
+            # Stage only the audio, so all streams are copied when the MP4 clock starts.
+            if before.needs_encoding:
+                audio = checked_path(source.with_name("media.edit.m4a"))
+                if audio.exists():
+                    raise ToolError(CONVERSION_ERROR, "format_conversion")
+                run([*inputs, *audio_map, *audio_options, "-f", "mp4", str(audio)], audio, "transcoding")
+                inputs.extend([*LOCAL_INPUT, "-i", str(audio)])
+                audio_map, audio_options = ["-map", "1:a"], ["-c:a", "copy"]
             scale, step = rate.numerator, rate.denominator
-            args.extend(["-video_track_timescale", str(scale)])
-            if not before.needs_encoding:
-                args.extend(["-bsf:v",
-                             f"setts=time_base=1/{scale}:pts=round(PTS/{step})*{step}:"
-                             f"dts=round(DTS/{step})*{step}:duration={step}"])
+            video_options.extend(["-video_track_timescale", str(scale), "-bsf:v",
+                                  f"setts=time_base=1/{scale}:pts=round(PTS/{step})*{step}:"
+                                  f"dts=round(DTS/{step})*{step}:duration={step}"])
         else:
-            # 6.1 and later can filter in units of whole frames while copying the bitstream.
-            args.extend(["-r:v", str(rate), "-bsf:v", f"setts=time_base={time_base}:pts=PTS:dts=DTS:duration=1"])
-    for index, (_, compatible) in enumerate(before.audio):
-        args.extend([f"-c:a:{index}", "copy"] if compatible else
-                    [f"-c:a:{index}", "aac", f"-b:a:{index}", "192k"])
-    args.extend(["-movflags", "+faststart", "-f", "mp4", str(output)])
+            video_options.extend(["-r:v", str(rate), "-bsf:v",
+                                  f"setts=time_base={time_base}:pts=PTS:dts=DTS:duration=1"])
+    args = [*inputs, "-map", f"0:{before.video}", *audio_map, *video_options, *audio_options,
+            "-movflags", "+faststart", "-f", "mp4", str(output)]
     run(args, output, "transcoding" if before.needs_encoding else "remuxing")
     after = inspect_tracks(output, ffmpeg)
-    if (not after.mp4 or after.needs_encoding or after.size != before.size
+    if (not after.mp4 or after.needs_encoding or after.size != expected_size
             or len(after.audio) != len(before.audio)
             or abs(after.duration - before.duration) > max(0.5, before.duration * 0.001)):
         raise ToolError(VALIDATION_ERROR, "format_validation")
