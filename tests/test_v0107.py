@@ -66,7 +66,9 @@ class Stream107Tests(unittest.TestCase):
             made=[]
             def factory(*a,**kw):
                 p=PipeProcess(*a,**kw);made.append(p);return p
-            with patch.object(d.subprocess,'Popen',side_effect=factory), patch.object(d,'find_ffmpeg',return_value=Path(tmp)/'ffmpeg.exe'):
+            with (patch.object(d.subprocess, 'Popen', side_effect=factory),
+                  patch.object(d, '_probe_av', return_value=True),
+                  patch.object(d, 'find_ffmpeg', return_value=Path(tmp)/'ffmpeg.exe')):
                 task=request(owned,'POST','/api/downloads',{'url':video()['url']},202)['task']
                 self.until(lambda:made,bool);p=made[0]
                 get=lambda: next(t for t in request(owned,'GET','/api/downloads')['tasks'] if t['id']==task['id'])
@@ -161,7 +163,9 @@ class Stream107Tests(unittest.TestCase):
                 owned.downloads.executable='mock';made=[]
                 def factory(*a,**kw):
                     p=PipeProcess(*a,**kw);made.append(p);return p
-                with patch.object(d.subprocess,'Popen',side_effect=factory), patch.object(owned.store,'record_download',side_effect=sqlite3.OperationalError('fixture')):
+                with (patch.object(d.subprocess, 'Popen', side_effect=factory),
+                      patch.object(d, '_probe_av', return_value=True),
+                      patch.object(owned.store, 'record_download', side_effect=sqlite3.OperationalError('fixture'))):
                     task=owned.downloads.start(video()['url']);self.until(lambda:made,bool);p=made[0]
                     p.progress(downloaded_bytes=100,total_bytes=100)
                     path=p.target/'movie.mp4';path.write_bytes(b'fixture')

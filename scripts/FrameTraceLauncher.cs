@@ -11,8 +11,8 @@ using System.Text;
 [assembly: AssemblyCompany("Panlus Jing")]
 [assembly: AssemblyProduct("FrameTrace")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 Panlus Jing")]
-[assembly: AssemblyVersion("1.2.0.0")]
-[assembly: AssemblyFileVersion("1.2.0.0")]
+[assembly: AssemblyVersion("1.2.1.0")]
+[assembly: AssemblyFileVersion("1.2.1.0")]
 
 namespace FrameTraceDesktop
 {
@@ -20,6 +20,16 @@ namespace FrameTraceDesktop
     {
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern int MessageBoxW(IntPtr hWnd, string text, string caption, uint type);
+
+        [DllImport("kernel32.dll")]
+        private static extern ushort GetUserDefaultUILanguage();
+
+        // The application settings reader is not available until Python starts.
+        private static void StartupError(string chinese, string english)
+        {
+            bool zh = (GetUserDefaultUILanguage() & 0x3ff) == 4;
+            MessageBoxW(IntPtr.Zero, zh ? chinese : english, zh ? "FrameTrace 帧迹" : "FrameTrace", MB_OK | MB_ICONERROR);
+        }
 
         private const uint MB_OK = 0x00000000;
         private const uint MB_ICONERROR = 0x00000010;
@@ -148,11 +158,9 @@ namespace FrameTraceDesktop
             string serverPy = Path.Combine(appRoot, "server.py");
             if (!File.Exists(serverPy))
             {
-                MessageBoxW(
-                    IntPtr.Zero,
+                StartupError(
                     "未找到 FrameTrace 核心程序文件（server.py）。\n请将 FrameTrace.exe 保留在安装根目录中运行，或通过桌面快捷方式启动。",
-                    "FrameTrace 帧迹",
-                    MB_OK | MB_ICONERROR
+                    "Cannot find server.py. Keep FrameTrace.exe in the installation folder or use the desktop shortcut."
                 );
                 return 1;
             }
@@ -161,11 +169,9 @@ namespace FrameTraceDesktop
             string pythonExe = FindPythonExecutable(appRoot, out isBundled);
             if (string.IsNullOrEmpty(pythonExe))
             {
-                MessageBoxW(
-                    IntPtr.Zero,
+                StartupError(
                     "未检测到可用的 Python 运行时（runtime\\python\\pythonw.exe 或系统 Python 3.12+）。\n如使用安装包，请重新运行 FrameTrace 安装向导修复；如使用源码目录，请先安装 Python 3.12+。",
-                    "FrameTrace 帧迹",
-                    MB_OK | MB_ICONERROR
+                    "No Python runtime was found. Run FrameTrace Setup again to repair the installation. For a source checkout, install Python 3.12 or later."
                 );
                 return 1;
             }
@@ -211,7 +217,7 @@ namespace FrameTraceDesktop
                 Process proc = Process.Start(psi);
                 if (proc == null)
                 {
-                    MessageBoxW(IntPtr.Zero, "无法拉起 FrameTrace 后台服务进程。", "FrameTrace 帧迹", MB_OK | MB_ICONERROR);
+                    StartupError("无法拉起 FrameTrace 后台服务进程。", "Could not start the FrameTrace background service.");
                     return 1;
                 }
                 if (args != null && Array.IndexOf(args, "--stop") >= 0)
@@ -223,11 +229,9 @@ namespace FrameTraceDesktop
             }
             catch (Exception ex)
             {
-                MessageBoxW(
-                    IntPtr.Zero,
+                StartupError(
                     "启动 FrameTrace 失败：\n" + ex.Message,
-                    "FrameTrace 帧迹",
-                    MB_OK | MB_ICONERROR
+                    "Could not start FrameTrace.\n" + ex.Message
                 );
                 return 1;
             }

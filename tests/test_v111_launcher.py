@@ -103,6 +103,7 @@ class LauncherAndTrayTests(unittest.TestCase):
             data_dir = Path(tmp)
             srv = create_server(0, data_dir=data_dir, tool_path=None)
             sink = launcher._BoundedLogStream(data_dir / "launcher.log")
+            srv.settings.update({"language": "zh"})
             sup = launcher.DesktopSupervisor(srv, data_dir=data_dir, sink=sink)
 
             fake_cobalt = MagicMock()
@@ -121,7 +122,7 @@ class LauncherAndTrayTests(unittest.TestCase):
             class FakeIcon:
                 def __init__(self, name, icon, title, menu):
                     captured["name"] = name
-                    captured["title"] = title
+                    self.title = captured["title"] = title
                     captured["menu"] = menu
                     self.visible = False
                     self._stopped = threading.Event()

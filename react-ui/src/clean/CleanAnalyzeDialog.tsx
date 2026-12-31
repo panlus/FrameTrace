@@ -472,6 +472,7 @@ export function CleanAnalyzeDialog({
         provider_id: selectedProvider.id,
         model: effectiveModelId,
         template,
+        report_language: language,
         vision_mode: resolvedVisionMode,
         thinking_enabled: thinkingActive,
         reasoning_effort: reasoningEffort,

@@ -33,7 +33,7 @@ export interface VideoItem {
   id?: number; bookmark_id?: number | null; saved?: boolean;
   notes?: string; tags?: string[]; folder_id?: number | null;
   summary?: string; published_at?: string | null; description_snippet?: string | null;
-  metadata_resolved_at?: string | null; missing_fields?: string[];
+  metadata_resolved_at?: string | null; missing_fields?: string[]; metadata_status?: 'complete' | 'partial' | 'unverified';
   downloaded?: boolean; download?: DownloadTask | null; missing_download?: MissingDownloadInfo | null; report_available?: boolean;
   preprocessed?: boolean; preprocess?: PreprocessSummary | null;
   transcribed?: boolean; transcript?: TranscriptSummary | null;
@@ -67,13 +67,14 @@ export interface Capabilities {
 }
 export interface Health { source_build?: boolean; ok: boolean; app: string; version: string; capabilities: Capabilities; data_id?: string }
 export interface Settings {
+  language?: 'zh' | 'en';
   download_directory: string; report_directory: string;
   download_quality: 'best' | '1080p' | '720p' | '480p';
   download_format: DownloadFormat;
   subtitle_mode: 'none' | 'original' | 'auto'; subtitle_languages: string;
   glow_enabled: boolean; reduced_motion: boolean;
 }
-export interface SettingsResponse { settings: Settings; defaults: Settings; capabilities: { custom_output_paths: boolean; download_preferences: boolean } }
+export interface SettingsResponse { system_language?: 'zh' | 'en'; settings: Settings; defaults: Settings; capabilities: { custom_output_paths: boolean; download_preferences: boolean } }
 export interface DiscoverResponse { can_download?: boolean; status: 'unavailable' | 'unverified' | 'resolved' | 'external' | 'results' | 'error'; items: VideoItem[]; external_url?: string; message: string; error_code?: string }
 export interface LibraryFilters { q?: string; source?: Source | 'all'; folder?: string | number; tag?: string }
 export type UiMessage = string | { zh: string; en: string };
@@ -179,6 +180,7 @@ export interface TranscriptDetail {
   segment_count: number; segments: TranscriptSegment[];
 }
 export interface AnalyzeOptions {
+  report_language?: 'zh' | 'en';
   provider_id?: string; vision_provider_id?: string;
   model?: string; vision_model?: string; vision_mode?: VisionMode;
   template?: AnalysisTemplate; thinking_enabled?: boolean; reasoning_effort?: ReasoningEffort;

@@ -7,9 +7,9 @@
 
 用帧迹收藏来自 11 个平台的视频参考，按镜头生成图文报告，或凭一句旁白找回片段。**只做收藏，无需 AI，也不用下载视频。**
 
-**1.2.0**　在资料库选择「自定义」，长按卡片即可拖动排序。新下载默认使用「剪辑兼容 MP4」，也可保留原始音视频流。界面支持中文和英文。
+**FrameTrace 1.2.1** 新报告跟随界面语言生成。遇到 YouTube 人机验证时可以先收藏链接，稍后再试下载。
 
-**[下载最新版 · 1.2.0](https://github.com/panlus/FrameTrace/releases/latest)** · [更新记录](https://github.com/panlus/FrameTrace/blob/main/CHANGELOG.md) · [反馈问题](https://github.com/panlus/FrameTrace/issues) · [English](https://github.com/panlus/FrameTrace/blob/main/README.en.md)
+**[下载最新版 · 1.2.1](https://github.com/panlus/FrameTrace/releases/latest)** · [更新记录](https://github.com/panlus/FrameTrace/blob/main/CHANGELOG.md) · [反馈问题](https://github.com/panlus/FrameTrace/issues) · [English](https://github.com/panlus/FrameTrace/blob/main/README.en.md)
 
 ![帧迹 1.2.0 中文资料库，八张卡片按自定义顺序排列，左下角可切换语言](https://raw.githubusercontent.com/panlus/FrameTrace/main/docs/images/v1.2.0/library.png)
 
@@ -17,44 +17,40 @@
 
 ## 下载与安装
 
-**升级前请退出帧迹，备份整个 `data/` 文件夹和自定义下载目录。** 备份可能包含模型密钥或登录信息，请勿公开分享。1.1.7 与 1.2.0 使用同一版资料库（v12）。首次打开 1.2.0 时，自定义排序沿用原有顺序。1.1.6 无法打开升级后的资料库，请保留升级前的备份。
+**升级前请退出帧迹，备份整个 `data/` 文件夹和自定义下载目录。** 备份可能包含模型密钥或登录信息，请勿公开分享。1.1.7 至 1.2.1 沿用 v12 资料库。旧版本可能无法读取新版设置或数据，请保留升级前的备份。
 
-| 电脑 | 下载 1.2.0 |
+| 电脑 | 下载 1.2.1 |
 | --- | --- |
-| Windows x64 正式版 | [Windows 安装程序 .exe](https://github.com/panlus/FrameTrace/releases/download/v1.2.0/FrameTrace-Setup-1.2.0.exe) |
-| macOS 14+ 预览版 · Apple 芯片（M 系列） | [Apple Silicon · arm64.dmg](https://github.com/panlus/FrameTrace/releases/download/v1.2.0/FrameTrace-macOS-1.2.0-arm64.dmg) |
-| macOS 14+ 预览版 · Intel 处理器 | [Intel · x86_64.dmg](https://github.com/panlus/FrameTrace/releases/download/v1.2.0/FrameTrace-macOS-1.2.0-x86_64.dmg) |
+| Windows x64 正式版 | [Windows 安装程序 .exe](https://github.com/panlus/FrameTrace/releases/download/v1.2.1/FrameTrace-Setup-1.2.1.exe) |
+| macOS 14+ 预览版 · Apple 芯片（M 系列） | [Apple Silicon · arm64.dmg](https://github.com/panlus/FrameTrace/releases/download/v1.2.1/FrameTrace-macOS-1.2.1-arm64.dmg) |
+| macOS 14+ 预览版 · Intel 处理器 | [Intel · x86_64.dmg](https://github.com/panlus/FrameTrace/releases/download/v1.2.1/FrameTrace-macOS-1.2.1-x86_64.dmg) |
 
 <details>
 <summary>安装、签名与校验</summary>
 
-对照 [SHA-256 清单](https://github.com/panlus/FrameTrace/releases/download/v1.2.0/release-manifest-1.2.0.json) 核验安装包。Windows 和 Mac 版本都已内置基础下载工具。
+对照 [SHA-256 清单](https://github.com/panlus/FrameTrace/releases/download/v1.2.1/release-manifest-1.2.1.json) 核验安装包。Windows 和 Mac 版本都已内置基础下载工具。
 
-- **Windows**　运行 EXE，按向导选择可写目录。安装后打开「FrameTrace 帧迹」。EXE 未签名。
+- **Windows**　运行 EXE，按向导选择可写目录。1.2.1 安装向导按 Windows 显示语言推荐选项，应用内的语言偏好单独保存。EXE 未签名。
 - **Mac**　在「关于本机」查看芯片或处理器。打开 DMG，把 `FrameTrace.app` 拖到「应用程序」。推出映像后，从「应用程序」启动。App 仅有临时签名，未使用 Developer ID。DMG 未签名，两者均未经 Apple 公证，系统可能阻止打开。
 
 </details>
 
 <details>
-<summary>检查更新、回退版本与迁移旧版资料</summary>
+<summary>检查更新与迁移旧版资料</summary>
 
 **检查更新**　默认每 7 天最多自动检查一次 GitHub 正式版。可在「设置 → 软件更新」手动检查或关闭自动检查。下载和安装由你决定。
 
 **升级**　从 Windows 托盘或 Mac 菜单栏退出帧迹，备份资料后再操作。Windows 运行新版安装程序，沿用原安装目录。改装到其他目录不会自动迁移原资料。Mac 用户可直接替换「应用程序」中的 FrameTrace，原资料保留。
 
-**从 1.2.0 回退到 1.1.7**　退出帧迹并另存当前资料。检查 `data/settings.json`，如果其中有 `download_format` 字段，1.1.7 将无法读取这些设置，包括自定义下载目录。装回 1.1.7 后、首次启动前，只需从升级前的备份恢复这个设置文件。若升级前没有这个文件，将新版设置文件移出 `data/` 即可。文件没有该字段时无需恢复设置。保留现有收藏和报告，1.1.7 不显示自定义排序。
-
-**回退到 1.1.6**　先退出帧迹，另存新版资料，再安装 1.1.6 并恢复升级前的旧备份。仅重装旧程序无法回退资料库。旧备份不包含升级后新增的内容。
-
 **从 Mac 旧 ZIP 迁移**　首次启动 App 前，用 Finder 把旧版整个 `data` 文件夹复制到 `~/Library/Application Support/FrameTrace/`，保留 `data` 这一层。目标已有资料时请勿覆盖或合并。保留旧目录和外部媒体，确认原文件路径仍能访问。
 
 </details>
 
-## 1.2.0 使用提示
+## 使用提示
 
 - **自定义排序**　在「全部收藏」「未分类」或某个收藏夹里选择「自定义」。清空搜索，取消平台和标签筛选，再长按封面或卡片空白处拖动。松手保存，按 Esc 取消。各范围分别记住顺序。切换到「最近添加」或「最早添加」浏览，不会改动自定义顺序。
 - **下载格式**　在「设置 → 视频下载」选择格式。默认的「剪辑兼容 MP4」使用 H.264 视频和 AAC 音频，只转换不兼容的轨道，无声视频保持无声。选择「原始音视频流」可保留原编码。切换只影响新任务。画质上限用于选流，X 等平台可能提供更高分辨率。
-- **界面语言**　在左下角切换「中文 / English」，窄屏入口在顶部。标题、笔记、转录和报告保持原文。
+- **语言与报告（1.2.1）**　首次启动时，中文系统默认显示中文，其他系统默认显示英文。在左下角或窄屏顶部切换「中文 / English」，选择随当前资料目录保存。新分析按提交时的界面语言生成报告。已有报告和转录保留原文，切换语言后重新分析即可保留两个版本。
 
 ## 从一条链接开始
 
@@ -76,7 +72,7 @@
 
 | 平台 | 建议链接 |
 | --- | --- |
-| YouTube | 单个视频页、Shorts 或 `youtu.be` 链接。 |
+| YouTube | 单个视频页、Shorts 或 `youtu.be` 链接。1.2.1 遇到人机验证时仍可收藏，下载可能需要稍后重试。 |
 | Bilibili | BV 或 av 视频页，可带分 P 参数。`b23.tv` 短链可先收藏，补全信息时请用跳转后的完整地址。 |
 | Vimeo | `vimeo.com/数字编号` 的公开视频页。 |
 | 抖音 | 公开作品页、分享短链或分享文案。默认尝试公开分享页。 |

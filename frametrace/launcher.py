@@ -39,7 +39,7 @@ if __package__:
     from .cobalt import Cobalt, cobalt_installed, find_node
     from .douyin_api import DouyinAPI
     from .export_report import find_chromium_browser
-    from .settings import SettingsError
+    from .settings import SettingsError, desktop_language
     from .tools import ToolError
 elif __name__ != "__main__" or "--stop" not in sys.argv:
     raise SystemExit(2)
@@ -563,11 +563,10 @@ def open_local_folder(folder: Path) -> bool:
     return False
 
 
-def _show_error_dialog(title: str, message: str) -> None:
+def _show_error_dialog(title: str, message: str) -> bool:
     if sys.platform == "win32":
         try:
-            ctypes.windll.user32.MessageBoxW(0, message, title, 0x00000010)
-            return
+            return bool(ctypes.windll.user32.MessageBoxW(0, message, title, 0x00000010))
         except Exception:
             pass
     elif sys.platform == "darwin":
@@ -583,8 +582,9 @@ def _show_error_dialog(title: str, message: str) -> None:
                 ],
                 capture_output=True,
                 timeout=30,
+                check=True,
             )
-            return
+            return True
         except Exception:
             pass
     try:
@@ -592,6 +592,7 @@ def _show_error_dialog(title: str, message: str) -> None:
             print(f"{title}: {message}", file=sys.stderr, flush=True)
     except OSError:
         pass
+    return False
 
 
 class _BoundedLogStream:
@@ -665,6 +666,9 @@ class DesktopSupervisor:
             self.server.window_id = secrets.token_hex(5)
         self.marker: Path | None = None
         self.tray_icon = None
+        self._language = self.server.settings.language()
+        self._language_lock = threading.Lock()
+        self.server.on_language_change = self._language_changed
         self._stop_lock = threading.Lock()
         self._stopped = threading.Event()
         self._server_thread = threading.Thread(
@@ -672,6 +676,42 @@ class DesktopSupervisor:
             name="frametrace-http-server",
             daemon=True,
         )
+
+    def language(self) -> str:
+        return self._language
+
+    def _tray_title(self) -> str:
+        name = "FrameTrace 帧迹" if self.language() == "zh" else "FrameTrace"
+        return f"{name} v{__version__} (127.0.0.1:{self.port})"
+
+    def _language_changed(self) -> None:
+        # Concurrent PATCH handlers can finish out of order. Read the latest commit.
+        try:
+            with self._language_lock:
+                language = self.server.settings.language()
+                if language == self._language or self._stopped.is_set():
+                    return
+                self._language = language
+                if self.tray_icon is not None:
+                    self._tray_call(self._refresh_tray)
+        except Exception as exc:
+            # The preference is already saved, even if the native tray is unavailable.
+            _log(self.sink, f"Tray language update failed ({type(exc).__name__}).")
+
+    @staticmethod
+    def _tray_call(action, *args) -> None:
+        # pystray runs setup on a worker. AppKit owns the status item on the main thread.
+        if sys.platform == "darwin" and threading.current_thread() is not threading.main_thread():
+            from PyObjCTools.AppHelper import callAfter
+            callAfter(action, *args)
+        else:
+            action(*args)
+
+    def _refresh_tray(self) -> None:
+        icon = self.tray_icon
+        if icon is not None and not self._stopped.is_set():
+            icon.title = self._tray_title()
+            icon.update_menu()
 
     def open_window(self) -> str:
         if os.name != "nt":
@@ -771,7 +811,7 @@ class DesktopSupervisor:
             self.tray_icon = None
             if icon is not None:
                 try:
-                    icon.stop()
+                    self._tray_call(icon.stop)
                 except Exception:
                     pass
             if os.name == "nt":
@@ -823,33 +863,44 @@ class DesktopSupervisor:
             extra = mac_app.menu_items(pystray_mod, self) if mac_app.is_bundle(WORKSPACE) else ()
             menu = pystray_mod.Menu(
                 pystray_mod.MenuItem(
-                    "打开主界面",
+                    lambda item: "打开主界面" if self.language() == "zh" else "Open FrameTrace",
                     lambda _icon, _item: self.open_window(),
                     default=True,
                 ),
                 pystray_mod.MenuItem(
-                    "打开数据与日志目录",
+                    lambda item: "打开数据与日志目录" if self.language() == "zh" else "Open Data and Logs Folder",
                     lambda _icon, _item: open_local_folder(self.data_dir),
                 ),
                 *extra,
                 pystray_mod.Menu.SEPARATOR,
                 pystray_mod.MenuItem(
-                    "退出帧迹",
+                    lambda item: "退出帧迹" if self.language() == "zh" else "Quit FrameTrace",
                     lambda _icon, _item: threading.Thread(target=self.shutdown, daemon=True).start(),
                 ),
             )
             icon = pystray_mod.Icon(
                 "FrameTrace",
                 tray_image,
-                f"FrameTrace 帧迹 v{__version__} (127.0.0.1:{self.port})",
+                self._tray_title(),
                 menu,
             )
-            self.tray_icon = icon
+
+            def _show_tray(ready_icon) -> None:
+                with self._stop_lock:
+                    if self._stopped.is_set():
+                        ready_icon.stop()
+                        return
+                    self.tray_icon = ready_icon
+                    ready_icon.visible = True
+                    if ready_icon.title != self._tray_title():
+                        self._refresh_tray()
 
             def _on_ready(ready_icon) -> None:
-                ready_icon.visible = True
+                self._tray_call(_show_tray, ready_icon)
                 if open_on_start:
                     time.sleep(0.15)
+                    if self._stopped.is_set():
+                        return
                     mode = self.open_window()
                     _log(self.sink, f"已唤起主界面窗口 ({mode})。")
 
@@ -915,10 +966,19 @@ def main(argv: list[str] | None = None) -> int:
             return 4
         return 0 if result in ("no_marker", "stale_marker", "stopped_gracefully") else 3
 
+    def startup_error(zh: str, en: str) -> None:
+        if desktop_language(data_dir) == "zh":
+            shown = _show_error_dialog("FrameTrace 启动失败", zh)
+        else:
+            shown = _show_error_dialog("FrameTrace could not start", en)
+        if not shown and mac_app.is_bundle(WORKSPACE):
+            # Let the native bootstrap show its fallback instead of suppressing both alerts.
+            raise RuntimeError("Could not display the startup error")
+
     explicit_port = args.port is not None
     preferred_port = args.port if args.port is not None else DEFAULT_PORT
     if not 1 <= preferred_port <= 65535:
-        _show_error_dialog("FrameTrace 启动失败", "端口号必须在 1–65535 之间。")
+        startup_error("端口号必须在 1–65535 之间。", "The port must be between 1 and 65535.")
         return 2
 
     sink = _ensure_stdio(data_dir)
@@ -953,7 +1013,10 @@ def main(argv: list[str] | None = None) -> int:
                 _log(sink, "同一数据目录已有另一 FrameTrace 实例正在初始化中，本次重复启动已忽略。")
                 return 0
     except OSError as exc:
-        _show_error_dialog("FrameTrace 启动失败", f"无法写入数据目录或创建启动锁，请检查目录权限。\n{data_dir}\n{exc}")
+        startup_error(
+            f"无法写入数据目录或创建启动锁，请检查目录权限。\n{data_dir}\n{exc}",
+            f"Cannot write to the data folder or create the startup lock. Check folder permissions.\n{data_dir}\n{exc}",
+        )
         return 4
 
     try:
@@ -967,7 +1030,9 @@ def main(argv: list[str] | None = None) -> int:
         data_lock.release()
         msg = f"FrameTrace 无法启动本地服务：{exc}"
         _log(sink, msg)
-        _show_error_dialog("FrameTrace 启动失败", msg)
+        detail = ("Check settings.json and folder permissions." if isinstance(exc, SettingsError)
+                  else "Check the port and data folder permissions.")
+        startup_error(msg, f"Could not start the local service. {detail}\n{sink.log_path}")
         return 1
 
     supervisor = DesktopSupervisor(srv, data_dir=data_dir, sink=sink, data_lock=data_lock)

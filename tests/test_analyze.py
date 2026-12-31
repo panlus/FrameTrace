@@ -10,7 +10,7 @@ from frametrace.ai_providers import (
     AIProviderStore, ProviderStoreError, guess_model_capabilities,
     mask_api_key, normalize_model_id, validate_base_url,
 )
-from frametrace.analyze import parse_model_json, validate_report_output
+from frametrace.analyze import ALLOWED_TEMPLATES, build_report_system_prompt, parse_model_json, validate_report_output
 from frametrace.storage import compute_media_sha256
 from server import WORKSPACE, create_server
 from tests.helpers import video, workspace_temp
@@ -139,6 +139,14 @@ class _FakeOpenAIServer:
 
                 if isinstance(user_msg, str) and "Reply with exactly: OK" in user_msg:
                     content = "OK"
+                elif "Write every reader-facing field in English" in sys_msg:
+                    content = json.dumps({
+                        "template": "visual", "title": "How a cut redirects attention",
+                        "abstract": "The opening establishes a stable reference.",
+                        "question": "Where does the eye land?", "suggested_tags": ["Editing"],
+                        "highlights": {"core_thesis": "The cut changes the focal point."},
+                        "chapters": [{"body": "The frame is balanced (Figure 1).", "keyframe_ids": [1]}],
+                    })
                 elif "客观影像视觉记录员" in sys_msg:
                     content = json.dumps({
                         "observations": [
@@ -399,6 +407,77 @@ class AIProviderStoreTests(unittest.TestCase):
 
 
 class AnalyzeUnitTests(unittest.TestCase):
+    def test_english_prompt_and_fallbacks_for_every_template(self):
+        for template in ALLOWED_TEMPLATES:
+            with self.subTest(template=template):
+                zh = build_report_system_prompt(template)
+                en = build_report_system_prompt(template, "en")
+                self.assertEqual(zh, build_report_system_prompt(template, "zh"))
+                self.assertIn("专业中文", zh)
+                self.assertIn("Write every reader-facing field in English", en)
+                self.assertIn("Figure 2", en)
+                self.assertNotRegex(en, r"[\u4e00-\u9fff]")
+                if template == "auto":
+                    self.assertIn("Choose one template", en)
+                else:
+                    self.assertIn(f'Set "template" to "{template}"', en)
+                report = validate_report_output(
+                    {"template": "interview", "highlights": {"core_thesis": "Sample"}, "chapters": [{}]},
+                    duration=4, available_frames=[], fallback_title="Demo", requested_template=template,
+                    report_language="en",
+                )
+                self.assertEqual(report["template"], "interview" if template == "auto" else template)
+                self.assertEqual(report["chapters"][0]["title"], "Chapter 1 (00:00)")
+                self.assertNotRegex(json.dumps(report, ensure_ascii=False), r"[\u4e00-\u9fff]")
+
+    def test_search_context_preserves_original_sources_and_queries(self):
+        from unittest.mock import Mock, patch
+        from frametrace.web_research import gather_web_research
+
+        store = Mock()
+        store.list.return_value = {"providers": [{"id": "ds"}]}
+        store.get_secret.return_value = {"base_url": "http://127.0.0.1/v1", "name": "DeepSeek"}
+        bookmark = {"title": "光场", "author": "艺术工作室"}
+        source = {"title": "光场展览图录", "url": "https://example.org/catalogue"}
+        with patch("frametrace.web_research.deepseek_search",
+                   return_value=[{**source, "score": 1.5, "summary": "作品原文摘录"}]) as search:
+            zh = gather_web_research(bookmark, store)
+            en = gather_web_research(bookmark, store, report_language="en")
+        self.assertEqual([call.args[1] for call in search.call_args_list], ["光场 艺术工作室"] * 2)
+        for result in (zh, en):
+            self.assertEqual(result["sources"], [source])
+            self.assertIn("作品原文摘录", result["context_text"])
+        self.assertIn("【联网检索外部参考", zh["context_text"])
+        self.assertIn("1. 《光场展览图录》（https://example.org/catalogue）：作品原文摘录", zh["context_text"])
+        self.assertIn("External references", en["context_text"])
+        self.assertIn("1. 光场展览图录 (https://example.org/catalogue)", en["context_text"])
+
+    def test_gemini_search_brief_uses_report_language(self):
+        from unittest.mock import Mock, patch
+        from frametrace.web_research import gather_web_research
+
+        store = Mock()
+        store.list.return_value = {"providers": []}
+        provider = {"base_url": "http://127.0.0.1/v1beta/openai"}
+        bookmark = {"title": "光场", "author": "艺术工作室", "description_snippet": "装置", "notes": "看灯光"}
+        sources = [{"title": "图录", "url": "https://example.org/catalogue"}]
+        for lang, brief in (("zh", "资料摘要"), ("en", "Verified background.")):
+            with self.subTest(lang=lang), patch(
+                "frametrace.web_research.gemini_native_completion",
+                return_value={"content": brief, "web_sources": sources},
+            ) as gemini:
+                result = gather_web_research(bookmark, store, active_provider=provider, report_language=lang)
+                gemini.assert_called_once()
+                request = gemini.call_args.kwargs
+                self.assertTrue(request["enable_google_search"])
+                self.assertIn("in English" if lang == "en" else "资料检索员", request["system_prompt"])
+                self.assertIn("Title: 光场" if lang == "en" else "标题：光场", request["user_text"])
+                for value in bookmark.values():
+                    self.assertIn(value, request["user_text"])
+                self.assertIn("External references" if lang == "en" else "联网检索外部参考", result["context_text"])
+                self.assertTrue(result["context_text"].endswith("\n" + brief))
+                self.assertEqual(result["sources"], sources)
+
     def test_parse_model_json_and_grounding(self):
         parsed = parse_model_json('Here is the JSON:\n```json\n{"title": "T", "chapters": [{"title": "C1", "start_seconds": 0, "end_seconds": 5}]}\n```')
         self.assertEqual(parsed["title"], "T")
@@ -639,6 +718,56 @@ class AnalyzeMultiModelApiTests(unittest.TestCase):
             })
         return bm
 
+    def test_report_language_follows_submission_not_transcript_or_later_changes(self):
+        bm = self._seed_bookmark_with_m2_and_m3("https://www.youtube.com/watch?v=lang0000001")
+        provider = self.request("POST", "/api/ai-providers", {
+            "name": "Test VLM", "base_url": self.fake_llm.base_url, "model": "deepseek-flash",
+            "api_key": "sk-local-language-test", "supports_vision": True,
+        })[1]["provider"]
+        route = f"/api/library/{bm['id']}/reports"
+        for bad in ("auto", "fr", None, ["en"]):
+            self.assertEqual(self.request("POST", route, {"report_language": bad})[0], 400)
+
+        def submit(**options):
+            status, response = self.request("POST", route, {"provider_id": provider["id"], **options})
+            self.assertEqual(status, 202, response)
+            return response["task"]
+
+        def finish(task):
+            done = self._wait_job(task["id"])
+            self.assertEqual(done["status"], "completed", done)
+            return self.request("GET", f"/api/reports/{done['report_id']}")[1]["report"]
+
+        self.server.settings.update({"language": "zh"})
+        first = submit(report_language="en", template="tutorial")
+        self.assertEqual(first["report_language"], "en")
+        en = finish(first)
+        self.assertEqual(en["facts"]["report_language"], "en")
+        self.assertEqual(en["facts"]["transcript_language"], "zh")
+        self.assertEqual(en["category"], "Technical tutorial")
+        self.assertEqual(en["suggested_tags"], ["Editing"])
+        self.assertIn("Figure 1", en["chapters"][0]["body"])
+        messages = self.fake_llm.requests[-1]["payload"]["messages"]
+        self.assertIn('Set "template" to "tutorial"', messages[0]["content"])
+        blocks = [b["text"] for b in messages[-1]["content"] if b["type"] == "text"]
+        self.assertIn("先建立稳定的构图支点。", blocks[0])
+        self.assertIn("Figure 1", blocks[0])
+        self.assertIn("[Figure 1", blocks[1])
+
+        # Simulate a client without the new field and a switch while the model is running.
+        second = submit(vision_mode="text_only")
+        self.server.settings.update({"language": "en"})
+        zh = finish(second)
+        self.assertEqual(zh["facts"]["report_language"], "zh")
+        self.assertIn("专业中文", self.fake_llm.requests[-1]["payload"]["messages"][0]["content"])
+        last = finish(submit(vision_mode="text_only", template="interview"))
+        self.assertEqual(last["facts"]["report_language"], "en")
+        self.assertEqual(last["section_labels"]["observation"], "Claims, quotations and data")
+        self.assertIn('Set "template" to "interview"', self.fake_llm.requests[-1]["payload"]["messages"][0]["content"])
+        original = self.request("GET", f"/api/reports/{en['id']}")[1]["report"]
+        self.assertEqual(original["chapters"], en["chapters"])
+        self.assertEqual(original["facts"], en["facts"])
+
     def test_multi_provider_single_vlm_two_stage_cache_and_1n_reports_e2e(self):
         # Cross-site blocked & /api/analyze stays 501
         self.assertEqual(self.request("GET", "/api/ai-providers", headers={"Sec-Fetch-Site": "cross-site"})[0], 403)
@@ -685,7 +814,9 @@ class AnalyzeMultiModelApiTests(unittest.TestCase):
 
         # Report #1: Single-VLM pass (also test response_format 400 fallback!)
         self.fake_llm.reject_response_format_once = True
-        st, job1 = self.request("POST", f"/api/library/{bm['id']}/reports", {"provider_id": p_vis["id"]})
+        st, job1 = self.request("POST", f"/api/library/{bm['id']}/reports", {
+            "provider_id": p_vis["id"], "report_language": "zh",
+        })
         self.assertEqual(st, 202)
         done1 = self._wait_job(job1["task"]["id"])
         self.assertEqual(done1["status"], "completed")
@@ -720,6 +851,7 @@ class AnalyzeMultiModelApiTests(unittest.TestCase):
             "provider_id": p_pro["id"],
             "vision_provider_id": p_vis["id"],
             "prompt_focus": "重点拆解布光与切点节奏",
+            "report_language": "zh",
         })
         self.assertEqual(st, 202)
         done2 = self._wait_job(job2["task"]["id"])
@@ -745,6 +877,7 @@ class AnalyzeMultiModelApiTests(unittest.TestCase):
             "provider_id": p_pro["id"],
             "vision_provider_id": p_vis["id"],
             "prompt_focus": "重点拆解商业卖点转化",
+            "report_language": "en",
         })
         self.assertEqual(st, 202)
         done3 = self._wait_job(job3["task"]["id"])
@@ -752,6 +885,9 @@ class AnalyzeMultiModelApiTests(unittest.TestCase):
         self.assertEqual(len(self.fake_llm.requests) - reqs_before_r3, 1)  # Vision pass skipped via cache!
         r3 = self.request("GET", f"/api/reports/{done3['report_id']}")[1]["report"]
         self.assertTrue(r3["facts"]["vision_cache_reused"])
+        self.assertEqual(r3["facts"]["report_language"], "en")
+        self.assertIn("Figure 1", r3["chapters"][0]["body"])
+        self.assertIn("中景，主体居中偏右", self.fake_llm.requests[-1]["payload"]["messages"][-1]["content"])
 
         # All 3 reports coexist for the same bookmark; search and single deletion work cleanly
         bm_reports = self.request("GET", f"/api/library/{bm['id']}/reports")[1]["reports"]
@@ -805,6 +941,7 @@ class AnalyzeMultiModelApiTests(unittest.TestCase):
             "provider_id": provider["id"],
             "model": "deepseek-v4-pro",
             "vision_model": "deepseek-flash",
+            "report_language": "zh",
             "template": "tutorial",
             "thinking_enabled": True,
             "temperature": 0.4,
@@ -833,6 +970,7 @@ class AnalyzeMultiModelApiTests(unittest.TestCase):
             "provider_id": provider["id"],
             "model": "deepseek-chat",
             "vision_mode": "text_only",
+            "report_language": "zh",
             "template": "interview",
             "thinking_enabled": False,
             "temperature": 0.25,
@@ -918,6 +1056,7 @@ class AnalyzeMultiModelApiTests(unittest.TestCase):
         before = len(self.fake_llm.requests)
         try:
             st_j, job = self.request("POST", f"/api/library/{bm['id']}/reports", {
+                "report_language": "zh",
                 "provider_id": provider["id"],
                 "thinking_enabled": True,
             })
@@ -1485,6 +1624,7 @@ class AnalyzeMultiModelApiTests(unittest.TestCase):
                 self.server.ai_providers,
                 provider_id=p_oa["id"],
                 vision_mode="native_video",
+                report_language="en",
                 web_search=True,
                 ignore_transcript=True,
             )
@@ -1499,8 +1639,12 @@ class AnalyzeMultiModelApiTests(unittest.TestCase):
 
         user_blocks = chat_calls[0]["payload"]["messages"][-1]["content"]
         prompt_joined = "\n".join(b["text"] for b in user_blocks if isinstance(b, dict) and b.get("type") == "text")
+        self.assertIn("Write every reader-facing field in English", chat_calls[0]["payload"]["messages"][0]["content"])
+        self.assertIn("[Figure 1", prompt_joined)
         self.assertIn("60GHz mmWave radars", prompt_joined)
         self.assertIn("重点看毫米波雷达触发延迟与粒子缓动衔接", prompt_joined)
+        self.assertIn("External references", prompt_joined)
+        self.assertNotIn("联网检索外部参考", prompt_joined)
         self.assertIn("Resonant Field Exhibition Catalogue", prompt_joined)
         self.assertNotIn("Irrelevant Low Score Page", prompt_joined)
 
@@ -1625,6 +1769,7 @@ class AnalyzeMultiModelApiTests(unittest.TestCase):
                 self.server.ai_providers,
                 provider_id=p_gem["id"],
                 vision_mode="native_video",
+                report_language="en",
                 reasoning_effort="high",
                 web_search=True,
                 ignore_transcript=True,
@@ -1639,7 +1784,9 @@ class AnalyzeMultiModelApiTests(unittest.TestCase):
         gen_call = [e for e in gem_events if e["method"] == "POST" and ":streamGenerateContent" in e["path"]][0]
         self.assertEqual(gen_call["api_key"], "AQ.gem-native-m55")
         self.assertNotIn("AQ.gem-native-m55", gen_call["path"])
+        self.assertIn("Write every reader-facing field in English", gen_call["body"]["systemInstruction"]["parts"][0]["text"])
         parts_sent = gen_call["body"]["contents"][0]["parts"]
+        self.assertIn("Figure 1", parts_sent[-1]["text"])
         self.assertEqual(parts_sent[0]["fileData"]["mimeType"], "video/mp4")
         self.assertEqual(parts_sent[0]["videoMetadata"]["fps"], 2.0)
         self.assertEqual(gen_call["body"]["generationConfig"]["thinkingConfig"], {"thinkingLevel": "HIGH", "includeThoughts": True})

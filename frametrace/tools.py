@@ -18,8 +18,8 @@ import time
 import zlib
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import parse_qsl, quote, urlsplit
-from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+from urllib.parse import parse_qsl, quote, urljoin, urlsplit
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, OpenerDirector, ProxyHandler, Request, build_opener
 
 from .mac_app import is_bundle
 from .sources import SourceError, extract_share_url, parse_metadata_url, parse_video_url, safe_thumbnail, select_thumbnail, x_post_parts
@@ -29,6 +29,7 @@ class ToolError(RuntimeError):
     def __init__(self, message: str, code: str = "extraction_failed"):
         super().__init__(message)
         self.code = code
+        self.preview: dict | None = None
 
 
 def douyin_unavailable(state: str) -> ToolError:
@@ -45,6 +46,8 @@ def douyin_unavailable(state: str) -> ToolError:
 SETUP_MESSAGE = "内置 yt-dlp 不可用，请从原 DMG 重新安装 FrameTrace.app。" if is_bundle(Path(__file__).resolve().parents[1]) else "未检测到可用的 yt-dlp。Windows 请运行项目 setup-yt-dlp.cmd，macOS 请运行 brew install yt-dlp 或放入 tools/yt-dlp，然后重启 FrameTrace；信息补全不需要 ffmpeg。"
 VIMEO_PUBLIC_FAILURE = "Vimeo 公开元数据暂不可用；视频可能受限或网络不可达。可稍后重试或仅收藏链接。"
 OEMBED_MAX_BYTES = 256 * 1024
+YOUTUBE_OEMBED_TIMEOUT = 5.0
+_YOUTUBE_PREVIEWS = threading.BoundedSemaphore(4)
 METADATA_MAX_BYTES = 8_000_000
 STDERR_TAIL_CHARS = 4096
 # Keep every field consumed by _video/select_thumbnail, including the type guard.
@@ -336,26 +339,58 @@ def _x_syndication_token(tweet_id: str) -> str:
     return re.sub(r"(?:0+|\.)", "", out)
 
 
-class _PinnedHostRedirect(HTTPRedirectHandler):
-    def __init__(self, allowed_hosts: tuple[str, ...]):
-        self.allowed_hosts = allowed_hosts
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        parts = urlsplit(newurl)
-        if parts.scheme != "https" or (parts.hostname or "").lower() not in self.allowed_hosts or parts.port not in (None, 443):
-            raise URLError("Redirect outside pinned host rejected")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+def _public_endpoint(url: str, allowed_hosts: tuple[str, ...]) -> bool:
+    """Only the fixed HTTPS origin, without userinfo or a non-standard port."""
+    target = urlsplit(url)
+    return (not re.search(r"[\x00-\x20\x7f\\]", url) and target.scheme == "https"
+            and any(target.netloc.lower() in (host, host + ":443") for host in allowed_hosts)
+            and not target.fragment)
 
 
-def _public_json(endpoint: str, allowed_hosts: tuple[str, ...], *, timeout: float = 10.0) -> dict:
+def _open_public_metadata(request: Request, allowed_hosts: tuple[str, ...], timeout: float, *,
+                          youtube_oembed: bool = False):
+    # Use the OS/environment proxy policy, but no cookie jar, origin auth or
+    # implicit redirects. ProxyHandler mutates requests, so rebuild every hop
+    # from public headers only, even if the next hop bypasses the proxy.
+    deadline = time.monotonic() + timeout
+    opener = OpenerDirector()
+    opener.add_handler(ProxyHandler())
+    opener.add_handler(HTTPSHandler())
+    headers = {k: v for k, v in request.header_items() if k.lower() in ("accept", "user-agent")}
+    endpoint = request.full_url
+    if youtube_oembed:
+        expected = sorted(parse_qsl(urlsplit(endpoint).query))
+    for _ in range(3):  # initial request and at most two redirects
+        if not _public_endpoint(endpoint, allowed_hosts):
+            raise ValueError("Unexpected public metadata target")
+        if youtube_oembed:
+            target = urlsplit(endpoint)
+            if (target.hostname != "www.youtube.com" or target.path != "/oembed"
+                    or sorted(parse_qsl(target.query, keep_blank_values=True)) != expected):
+                raise ValueError("Unexpected YouTube oEmbed target")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        response = opener.open(Request(endpoint, headers=headers), timeout=remaining)
+        if response.status == 200 and response.geturl() == endpoint:
+            return response
+        with response:
+            location = response.headers.get("Location")
+            if (response.status not in (301, 302, 303, 307, 308) or not location
+                    or re.search(r"[\x00-\x20\x7f\\]", location)):
+                raise ValueError("Unexpected public metadata response")
+            endpoint = urljoin(endpoint, location)
+    raise ValueError("Too many public metadata redirects")
+
+
+def _public_json(endpoint: str, allowed_hosts: tuple[str, ...], *, timeout: float = 10.0,
+                 youtube_oembed: bool = False) -> dict:
     request = Request(endpoint, headers={
         "Accept": "application/json",
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
     })
-    opener = build_opener(ProxyHandler({}), _PinnedHostRedirect(allowed_hosts))
-    with opener.open(request, timeout=timeout) as response:
-        final = urlsplit(response.geturl())
-        if final.scheme != "https" or (final.hostname or "").lower() not in allowed_hosts or response.status != 200:
+    with _open_public_metadata(request, allowed_hosts, timeout, youtube_oembed=youtube_oembed) as response:
+        if not _public_endpoint(response.geturl(), allowed_hosts) or response.status != 200:
             raise ValueError("Unexpected public metadata response")
         length = response.headers.get("Content-Length")
         if length is not None and (not length.isdecimal() or int(length) > OEMBED_MAX_BYTES):
@@ -367,6 +402,47 @@ def _public_json(endpoint: str, allowed_hosts: tuple[str, ...], *, timeout: floa
     if not isinstance(info, dict):
         raise ValueError("Invalid public metadata JSON")
     return info
+
+
+def _youtube_preview(canonical_url: str) -> dict | None:
+    """Best-effort public fields only. A preview never confirms an extractor result."""
+    endpoint = "https://www.youtube.com/oembed?url=" + quote(canonical_url, safe="") + "&format=json"
+    if not _YOUTUBE_PREVIEWS.acquire(blocking=False):
+        return None
+    result = None
+
+    def fetch():
+        nonlocal result
+        try:
+            info = _public_json(endpoint, ("www.youtube.com",), timeout=YOUTUBE_OEMBED_TIMEOUT, youtube_oembed=True)
+            if info.get("provider_name") != "YouTube" or info.get("type") != "video":
+                return
+            cover = safe_thumbnail(info.get("thumbnail_url"))
+            video_id = canonical_url.rsplit("=", 1)[-1]
+            if cover and not re.fullmatch(r"https://i\.ytimg\.com/(?:vi|vi_webp)/" + video_id
+                                          + r"/[A-Za-z0-9_-]+\.(?:jpg|webp)", cover):
+                cover = None
+            item = Resolver._video({"title": info.get("title"), "uploader": info.get("author_name"),
+                                    "thumbnail": cover}, canonical_url)
+            if item:
+                # Reject unpaired surrogates before the API or SQLite must encode them.
+                (item["title"] + item["author"]).encode("utf-8")
+                item.update(verified=False, metadata_status="partial", metadata_resolved_at=None)
+                result = item
+        except (OSError, HTTPException, ValueError, TypeError, OverflowError, RecursionError):
+            pass
+        finally:
+            _YOUTUBE_PREVIEWS.release()
+
+    # Socket timeouts alone do not bound DNS or slow, trickling responses.
+    worker = threading.Thread(target=fetch, name="youtube-oembed", daemon=True)
+    try:
+        worker.start()
+    except RuntimeError:
+        _YOUTUBE_PREVIEWS.release()
+        return None
+    worker.join(YOUTUBE_OEMBED_TIMEOUT)
+    return None if worker.is_alive() else result
 
 
 def _xhs_origin_video_url(key: object) -> str | None:
@@ -626,27 +702,8 @@ def _bili_enrich(items: list[dict]) -> None:
                      metadata_status="unverified" if "title" in video["missing_fields"] else "partial")
 
 
-def _vimeo_endpoint(url: str) -> bool:
-    """Every redirect must stay on the fixed public HTTPS API host."""
-    try:
-        parts = urlsplit(url)
-        return (not re.search(r"[\x00-\x20\x7f\\]", url) and parts.scheme == "https"
-                and parts.hostname == "vimeo.com" and parts.port in (None, 443)
-                and parts.username is None and parts.password is None)
-    except (TypeError, ValueError):
-        return False
-
-
-class _VimeoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if not _vimeo_endpoint(newurl):
-            raise URLError("Vimeo redirect rejected")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
-
-
 def urlopen(request: Request, *, timeout: int):
-    # A per-call opener never inherits cookies, authentication or proxy handlers.
-    return build_opener(ProxyHandler({}), _VimeoRedirect()).open(request, timeout=timeout)
+    return _open_public_metadata(request, ("vimeo.com",), timeout)
 
 
 def find_yt_dlp(workspace: Path) -> str | None:
@@ -682,6 +739,7 @@ _UNAVAILABLE = {
     "unsupported_url": "请检查链接格式，复制完整的公开帖子或视频链接。",
 }
 _RETRY = {
+    "youtube_bot_check": "YouTube 要求进行人机验证，当前网络 IP 可能受到限制。请尝试切换网络后重新解析，或稍后重试。",
     "timed_out": "解析超时，请稍后重试。",
     "network_error": "暂时无法连接平台，请检查网络后重试。",
     "rate_limited": "平台请求过于频繁，请稍后重试。",
@@ -701,6 +759,13 @@ _RETRY = {
 }
 
 
+def is_youtube_bot_check(reason: str) -> bool:
+    reason = re.sub(r"https?://\S+", "", reason.strip().lower())
+    if reason.startswith(("warning:", "[info]", "[download]")):
+        return False
+    return bool(re.search(r"\bsign in to confirm you(?:['’]re| are) not a bot\b", reason))
+
+
 def _extract_error(stderr: str, source: str) -> ToolError:
     """Classify only explicit errors. A 404 or 'no video found' proves no content type."""
     lines = stderr[-STDERR_TAIL_CHARS:].lower().splitlines()
@@ -713,6 +778,8 @@ def _extract_error(stderr: str, source: str) -> ToolError:
         code = "deleted"
     elif re.search(r"\b(?:protected account|tweets are protected|account is protected|protected tweets?)\b", reason):
         code = "protected_account"
+    elif source == "youtube" and is_youtube_bot_check(reason):
+        code = "youtube_bot_check"
     elif re.search(r"\b(?:login required|(?:log|sign) in to (?:watch|view|confirm|access)|"
                    r"only works when logged-in|authentication is required|requires (?:login|authentication)|"
                    r"you must (?:log|sign) in)\b", reason):
@@ -746,7 +813,9 @@ def discovery_failure(video: dict, error: ToolError, download_sources: set[str])
         code = "short_link"
     blocked = code in _UNAVAILABLE and not (code == "login_required" and source in ("bilibili", "vimeo"))
     message = _UNAVAILABLE.get(code) or _RETRY.get(code, _RETRY["extraction_failed"])
-    can_download = (not blocked and source in download_sources
+    if code == "youtube_bot_check":
+        video = error.preview or dict(video, metadata_status="unverified")
+    can_download = (not blocked and code != "youtube_bot_check" and source in download_sources
                     and not (source == "xiaohongshu" and code == "short_link")
                     and code not in ("douyin_missing", "douyin_disabled", "douyin_start_failed", "douyin_stopped"))
     if not blocked:
@@ -833,7 +902,14 @@ class Resolver:
                 self._cache.popitem(last=False)
 
     def confirmed(self, url: str) -> dict | None:
-        """Server-produced, short-lived metadata; client fields never enter here."""
+        return self._cached(url, verified=True)
+
+    def youtube_preview(self, url: str) -> dict | None:
+        item = self._cached(url, verified=False)
+        return item if item and item["source"] == "youtube" else None
+
+    def _cached(self, url: str, *, verified: bool) -> dict | None:
+        """Server-produced, short-lived metadata; previews can never confirm a save."""
         try:
             url = parse_metadata_url(url)["url"]
         except SourceError:
@@ -845,7 +921,7 @@ class Resolver:
             if time.monotonic() - entry[0] >= self.CACHE_TTL:
                 del self._cache[url]
                 return None
-            return copy.deepcopy(entry[1])
+            return copy.deepcopy(entry[1]) if entry[1]["verified"] is verified else None
 
     def _douyin_resolve(self, requested_url: str) -> dict:
         if self.douyin_api is None:
@@ -972,6 +1048,13 @@ class Resolver:
                 except ToolError:
                     pass
         except ToolError as primary_error:
+            if video["source"] == "youtube" and primary_error.code == "youtube_bot_check":
+                with self._cache_lock:
+                    self._cache.pop(video["url"], None)
+                primary_error.preview = _youtube_preview(video["url"])
+                if primary_error.preview:
+                    self._remember(primary_error.preview)
+                raise
             if primary_error.code in _UNAVAILABLE or primary_error.code in ("timed_out", "rate_limited"):
                 raise
             if video["source"] == "vimeo":
@@ -1016,7 +1099,7 @@ class Resolver:
         request = Request(endpoint, headers={"Accept": "application/json", "User-Agent": "FrameTrace/0.10.4"})
         try:
             with urlopen(request, timeout=10) as response:
-                if not _vimeo_endpoint(response.geturl()) or response.status != 200:
+                if not _public_endpoint(response.geturl(), ("vimeo.com",)) or response.status != 200:
                     raise ValueError("Unexpected Vimeo response")
                 length = response.headers.get("Content-Length")
                 if length is not None and (not length.isdecimal() or int(length) > OEMBED_MAX_BYTES):

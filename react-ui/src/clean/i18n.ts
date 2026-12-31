@@ -1,26 +1,65 @@
-import type { DiscoverResponse, UiMessage, VideoItem } from '../types';
-import { errorMessage } from '../api';
-import { englishAnalysisMessage } from './analysisMessages';
+import type { DiscoverResponse, SettingsResponse, UiMessage, VideoItem } from '../types';
+import { api, errorMessage } from '../api';
+import { chineseSetupMessage, englishAnalysisMessage } from './analysisMessages';
 import { useSyncExternalStore } from 'react';
 
 type Language = 'zh' | 'en';
-const key = 'ft_language';
+const key = 'ft_language'; // 1.2.0 only. Its origin may be reused by a different workspace.
+const signal = 'ft_language_changed';
 const listeners = new Set<() => void>();
+const valid = (value: unknown): value is Language => value === 'zh' || value === 'en';
 
-function load(): Language {
-  try { return window.localStorage.getItem(key) === 'en' ? 'en' : 'zh'; }
-  catch { return 'zh'; }
+function legacyChoice(): Language | undefined {
+  try {
+    const value = window.localStorage.getItem(key);
+    if (valid(value)) return value;
+  } catch { /* Browser storage is optional. */ }
 }
 
-let current = load();
+let current: Language = legacyChoice() ?? 'zh';
+// undefined denotes a legacy service, null means the first settings read failed.
+let system: Language | undefined | null;
+let saved: Language | undefined;
+let writes = Promise.resolve();
+let pending = 0;
+
 function select(next: Language) {
   if (next === current) return;
   current = next;
   listeners.forEach(refresh => refresh());
 }
 
+function forgetLegacy() {
+  try { window.localStorage.removeItem(key); } catch { /* Already stored by the application. */ }
+}
+
+// Use the settings response before mounting Clean. Merely showing the OS default
+// is not a selection. The service arbitrates simultaneous imports from old tabs.
+export async function initializeLanguage(result: SettingsResponse | null) {
+  if (system) return;
+  if (!result) { system = null; return; }
+  system = result.system_language;
+  if (!valid(system)) return;
+  const legacy = legacyChoice();
+  saved ??= result.settings.language;
+  if (!pending) select(saved ?? legacy ?? system);
+  if (!pending && !saved && legacy) {
+    const response = await api.saveLanguage({ migrate_language: legacy });
+    // The import may have committed before a newer click or tab update but
+    // reached this page afterwards. Never roll the UI back to that snapshot.
+    saved ??= response.settings.language;
+    if (!pending && saved) select(saved);
+  }
+  if (saved && legacy) forgetLegacy();
+}
+
 function storageChanged(event: StorageEvent) {
-  if (event.key === key || event.key === null) select(load());
+  if (!system) {
+    if (event.key === key || event.key === null) select(legacyChoice() ?? 'zh');
+  } else if (event.key === signal && valid(event.newValue) && !pending) {
+    saved = event.newValue;
+    select(saved);
+  }
 }
 
 function subscribe(refresh: () => void) {
@@ -32,10 +71,33 @@ function subscribe(refresh: () => void) {
   };
 }
 
-export function setLanguage(next: string) {
-  if (next !== 'zh' && next !== 'en') return;
-  try { window.localStorage.setItem(key, next); } catch { /* Keep the selection for this tab. */ }
+export async function setLanguage(next: string) {
+  if (!valid(next) || (system && !pending && saved === next && current === next)) return;
   select(next);
+  if (system === undefined) {
+    // Compatibility with an older service that has no application preference.
+    try { window.localStorage.setItem(key, next); } catch { /* Keep the selection for this tab. */ }
+    return;
+  }
+  // Render immediately, but commit in click order, including a quick switch back.
+  pending++;
+  const write = writes.then(async () => {
+    await api.saveLanguage({ language: next });
+    saved = next;
+    forgetLegacy();
+    try {
+      window.localStorage.setItem(signal, next);
+      window.localStorage.removeItem(signal);
+    } catch { /* Other tabs can still pick up the preference on reload. */ }
+  });
+  writes = write.catch(() => {});
+  try { await write; }
+  catch (error) {
+    if (pending === 1) {
+      select(saved ?? legacyChoice() ?? system ?? 'zh');
+      throw error;
+    }
+  } finally { pending--; }
 }
 
 export const useLanguage = () => useSyncExternalStore(subscribe, () => current);
@@ -47,6 +109,8 @@ export const plural = (n: number, one: string, many = one + 's') => n === 1 ? on
 
 // Only translate application messages. Never rewrite titles, notes, tags or generated reports.
 const messages = new Map([
+  ['YouTube 要求进行人机验证，当前网络 IP 可能受到限制。请尝试切换网络后重新下载，或稍后重试。',
+    'YouTube needs to verify that you’re human. Your IP address may be restricted. Switch networks and download again, or try again later.'],
   ['正在转码…', 'Transcoding…'],
   ['正在封装…', 'Remuxing…'],
   ['正在保存文件…', 'Saving file…'],
@@ -130,7 +194,7 @@ const messages = new Map([
 export function localizedMessage(message: UiMessage, code?: string | null): string {
   if (!message) return '';
   if (typeof message !== 'string') return message[current];
-  if (current === 'zh') return message;
+  if (current === 'zh') return chineseSetupMessage(message);
   const detail = englishMessage(message);
   if (detail !== message || !code || !/[\u4e00-\u9fff]/.test(message)) return detail;
   return messageForCode(code) ?? 'This task could not be completed. Check the settings and try again.';
@@ -170,6 +234,7 @@ export const discoveryMessages: Record<string, string> = {
   images_only: 'This post contains only images. It cannot be saved as a video.',
   text_only: 'This is a text-only post. It cannot be saved as a video.',
   quoted_video: 'The video is in a quoted post. Open that post and copy its link.',
+  youtube_bot_check: 'YouTube needs to verify that you’re human. Your IP address may be restricted. Switch networks and resolve the link again, or try again later.',
   login_required: 'This platform requires sign-in. Open the post and sign in to check access.',
   age_restricted: 'This post is age-restricted. Open the original post on X.',
   post_unavailable: 'This post is unavailable. Check whether you can view it on X.',
@@ -265,7 +330,7 @@ export function discoveryMessage(result: DiscoverResponse) {
     return t(result.message, details + note);
   }
   const reason = discoveryMessages[result.error_code ?? ''] ?? 'FrameTrace could not verify a video at this link.';
-  const action = result.can_download === false ? ' You can bookmark the link.'
+  const action = result.error_code === 'youtube_bot_check' || result.can_download === false ? ' You can bookmark the link.'
     : ' You can bookmark the link or try downloading it separately.';
   return t(result.message, result.status === 'unverified' ? reason + action : reason);
 }

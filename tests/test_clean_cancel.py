@@ -61,10 +61,10 @@ class CancellationTests(unittest.TestCase):
             line = RESULT_PREFIX + json.dumps(dict(filepath=str(file), acodec="aac", vcodec="avc1"))
             return popen([sys.executable, "-c", "print(" + repr(line) + ")"], **kwargs)
 
-        def pause(*args):
+        def pause(*args, **kwargs):
             ready.set()
             release.wait(5)
-            return final_media(*args)
+            return final_media(*args, **kwargs)
 
         publishing, finish_publish = threading.Event(), threading.Event()
         def gated_publish(*args):
@@ -74,7 +74,9 @@ class CancellationTests(unittest.TestCase):
             return publish_media(*args)
 
         with (patch("frametrace.downloads.subprocess.Popen", side_effect=finished),
+              patch("frametrace.downloads._probe_av", return_value=True),
               patch("frametrace.downloads.final_media", side_effect=pause),
+              patch.object(manager, "_ytdlp_archive", wraps=manager._ytdlp_archive) as archive,
               patch("frametrace.downloads.publish_media", side_effect=gated_publish)):
             task_id = manager.start(video()["url"])["id"]
             self.assertTrue(ready.wait(4))
@@ -103,7 +105,10 @@ class CancellationTests(unittest.TestCase):
             self.assertEqual(task["status"], "cancelled" if cancel_first else "completed")
             self.assertEqual(len(task["files"]), 0 if cancel_first else 1)
             self.assertFalse((manager.staging / task_id).exists())
-            if not cancel_first:
+            if cancel_first:
+                archive.assert_not_called()
+            else:
+                archive.assert_called_once()
                 file = manager.directory / task["files"][0]
                 self.assertEqual(file.read_bytes(), b"fixture")
                 file.rename(self.root / "moved.mp4")

@@ -41,7 +41,8 @@ class DownloadPersistenceTests(unittest.TestCase):
                 return self.returncode
 
 
-        with patch("frametrace.downloads.subprocess.Popen", side_effect=FakeProcess):
+        with (patch("frametrace.downloads.subprocess.Popen", side_effect=FakeProcess),
+              patch("frametrace.downloads._probe_av", return_value=True)):
             task = self.manager.start("https://youtu.be/dQw4w9WgXcQ")
             deadline = time.monotonic() + 5
             while time.monotonic() < deadline:

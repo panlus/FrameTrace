@@ -23,7 +23,7 @@ class Download106Tests(unittest.TestCase):
         self.temp.cleanup()
 
     def run_download(self, ffmpeg=None, code=0, stderr='', filename='movie.mp4', content=b'offline media fixture',
-                     codecs=None, emit=True, url='https://youtu.be/dQw4w9WgXcQ'):
+                     codecs=None, emit=True, probe_ok=True, url='https://youtu.be/dQw4w9WgXcQ'):
         seen = {}
         class Process(StreamFixture):
             returncode = code
@@ -37,7 +37,9 @@ class Download106Tests(unittest.TestCase):
                 info.update(codecs or {})
                 return (d.RESULT_PREFIX + json.dumps(info) if emit else ''), stderr
             def poll(self): return code
-        with patch.object(d, 'find_ffmpeg', return_value=ffmpeg), patch.object(d.subprocess, 'Popen', side_effect=Process):
+        with (patch.object(d, 'find_ffmpeg', return_value=ffmpeg),
+              patch.object(d, '_probe_av', return_value=probe_ok),
+              patch.object(d.subprocess, 'Popen', side_effect=Process)):
             task = self.manager.start(url)
             deadline = time.monotonic() + 3
             while time.monotonic() < deadline:
@@ -77,7 +79,7 @@ class Download106Tests(unittest.TestCase):
                 else: self.assertNotIn('--ffmpeg-location', args)
                 self.assertNotIn('--recode-video', args)
                 self.assertNotIn('--abort-on-error', args)
-                self.assertIn(d.FINAL_TEMPLATE, args)
+                self.assertIn(d.YOUTUBE_FINAL_TEMPLATE if 'youtu.be' in url else d.FINAL_TEMPLATE, args)
 
     def test_format_error_keeps_safe_context_in_both_modes(self):
         error = 'WARNING: fixture context\nERROR: [youtube] abc: Requested format is not available\nUse --list-formats'
@@ -107,7 +109,7 @@ class Download106Tests(unittest.TestCase):
         for ff in (None, self.root/'ffmpeg.exe'):
             for case in cases:
                 with self.subTest(ff=ff, case=case):
-                    task, _ = self.run_download(ffmpeg=ff, **case)
+                    task, _ = self.run_download(ffmpeg=ff, probe_ok='codecs' not in case, **case)
                     self.assertEqual(task['status'], 'failed')
                     self.assertEqual(task['files'], [])
                     self.assertEqual(self.store.list_downloads(), [])

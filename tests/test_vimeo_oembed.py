@@ -10,7 +10,7 @@ from urllib.request import Request
 from unittest.mock import patch
 
 from frametrace.storage import LibraryStore
-from frametrace.tools import OEMBED_MAX_BYTES, Resolver, ToolError, _VimeoRedirect, urlopen
+from frametrace.tools import OEMBED_MAX_BYTES, Resolver, ToolError, urlopen
 from tests.helpers import workspace_temp
 
 
@@ -218,23 +218,30 @@ class VimeoPublicTests(unittest.TestCase):
                 self.assert_rejected(url=url)
         self.assert_rejected(status=403)
 
-    def test_redirect_handler_rejects_before_following_off_host(self):
-        redirect = _VimeoRedirect()
-        request = Request(ENDPOINT)
-        for url in ("https://evil.invalid/", "https://127.0.0.1/", "http://vimeo.com/", "https://user:pw@vimeo.com/", "https://vimeo.com:444/", "https://vimeo.com\\@evil.invalid/"):
-            with self.subTest(url=url), self.assertRaises(URLError):
-                redirect.redirect_request(request, None, 302, "redirect", {}, url)
-        accepted = redirect.redirect_request(request, None, 302, "redirect", {}, "https://vimeo.com/api/oembed.json")
-        self.assertEqual(accepted.full_url, "https://vimeo.com/api/oembed.json")
+    def test_redirect_rejected_before_following_off_host(self):
+        for url in ("https://evil.invalid/", "https://127.0.0.1/", "http://vimeo.com/", "https://user:pw@vimeo.com/",
+                    "https://vimeo.com:444/", "https://vimeo.com\\@evil.invalid/"):
+            redirect = Response(status=302, headers={"Location": url})
+            with (self.subTest(url=url), patch("urllib.request.getproxies", return_value={}),
+                  patch("frametrace.tools.OpenerDirector.open", return_value=redirect) as send):
+                with self.assertRaises(ValueError):
+                    urlopen(Request(ENDPOINT), timeout=10)
+                send.assert_called_once()
+                self.assertTrue(redirect.closed)
+                self.assertEqual(redirect.read_limits, [])
 
-    def test_opener_has_no_ambient_proxy_cookie_or_auth_handlers(self):
-        with patch("frametrace.tools.build_opener") as build:
-            request = Request(ENDPOINT)
-            urlopen(request, timeout=10)
-        handlers = build.call_args.args
-        self.assertEqual([type(handler).__name__ for handler in handlers], ["ProxyHandler", "_VimeoRedirect"])
-        self.assertEqual(handlers[0].proxies, {})
-        build.return_value.open.assert_called_once_with(request, timeout=10)
+    def test_redirect_keeps_only_public_headers(self):
+        target = "https://vimeo.com/api/oembed.json"
+        redirect = Response(status=302, headers={"Location": target})
+        response = Response(public(), url=target)
+        request = Request(ENDPOINT, headers={"Accept": "application/json", "Cookie": "test", "Authorization": "test"})
+        with (patch("urllib.request.getproxies", return_value={}),
+              patch("frametrace.tools.OpenerDirector.open", side_effect=[redirect, response]) as send,
+              urlopen(request, timeout=10) as received):
+            self.assertIs(received, response)
+            self.assertEqual([c.args[0].full_url for c in send.call_args_list], [ENDPOINT, target])
+            for call in send.call_args_list:
+                self.assertEqual(dict(call.args[0].header_items()), {"Accept": "application/json"})
 
     def test_malicious_and_non_numeric_urls_never_reach_any_outbound_operation(self):
         for url in ("https://vimeo.com/abc", "https://vimeo.com/123/456", "https://vimeo.com/123?url=https://127.0.0.1",

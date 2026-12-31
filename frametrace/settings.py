@@ -9,10 +9,35 @@ import json
 import os
 import re
 import stat
+import subprocess
+import sys
 import threading
 import time
 import uuid
+from functools import cached_property
 from pathlib import Path
+
+
+def system_language() -> str:
+    """Use the signed-in user's display language, independent of browser and region."""
+    try:
+        if sys.platform == "win32":
+            import ctypes
+            # PRIMARYLANGID covers Simplified and Traditional Chinese UI variants.
+            ui = ctypes.windll.kernel32.GetUserDefaultUILanguage()
+            return "zh" if ui & 0x3ff == 0x04 else "en"
+        if sys.platform == "darwin":
+            # AppleLanguages is ordered. Do not select Chinese from a secondary preference.
+            languages = subprocess.run(
+                ["/usr/bin/defaults", "read", "-g", "AppleLanguages"],
+                capture_output=True, check=True, timeout=1.5, encoding="utf-8",
+            ).stdout
+            first = re.match(r'^\s*\(\s*"?([a-zA-Z]+)(?=[-_"\s,)])', languages)
+            if first and first.group(1).lower() == "zh":
+                return "zh"
+    except (OSError, AttributeError, ImportError, UnicodeError, subprocess.SubprocessError):
+        pass
+    return "en"
 
 
 class SettingsError(Exception):
@@ -69,6 +94,8 @@ class SettingsStore:
         self.workspace = Path(workspace).absolute()
         self.path = Path(data_dir).absolute() / self.filename
         self._lock = threading.RLock()
+        # A manual selection is optional. Restoring download/appearance defaults
+        # must not turn a system default into a choice or clear a user's choice.
         self.defaults = {
             "download_directory": str(Path(data_dir).absolute() / "downloads"),
             "report_directory": str(Path(data_dir).absolute() / "reports"),
@@ -102,12 +129,15 @@ class SettingsStore:
                 raise SettingsError("设置文件必须是独立的普通文件。")
 
     def _validate(self, patch: object) -> dict:
-        if not isinstance(patch, dict) or set(patch) - self.defaults.keys():
+        if not isinstance(patch, dict) or set(patch) - self.defaults.keys() - {"language"}:
             raise ValueError("设置只能包含已支持的字段。")
         result = dict(patch)
         for key, value in result.items():
             if key in ("download_directory", "report_directory"):
                 result[key] = local_directory(value)
+            elif key == "language":
+                if value not in ("zh", "en"):
+                    raise ValueError("界面语言必须是 zh 或 en。")
             elif key == "download_quality":
                 if not isinstance(value, str) or value not in ("best", "1080p", "720p", "480p"):
                     raise ValueError("下载画质必须是 best、1080p、720p 或 480p。")
@@ -144,12 +174,25 @@ class SettingsStore:
             raise SettingsError(f"设置文件内容无效，请检查 data/{self.filename}；原文件未被覆盖。") from exc
         return self.defaults | validated
 
+    @cached_property
+    def _system_language(self) -> str:
+        # Other stores reuse atomic writes but provide their own responses.
+        return system_language()
+
     def _response(self, settings: dict) -> dict:
         return {
             "settings": settings,
+            "system_language": self._system_language,
             "defaults": dict(self.defaults),
             "capabilities": {"custom_output_paths": True, "download_preferences": True},
         }
+
+    def language(self) -> str:
+        with self._lock:
+            try:
+                return self._read().get("language") or self._system_language
+            except (SettingsError, OSError, ValueError):
+                return self._system_language
 
     def get(self) -> dict:
         with self._lock:
@@ -159,11 +202,16 @@ class SettingsStore:
                 raise SettingsError("无法读取本地设置，请检查 data 目录权限。") from exc
 
     def update(self, patch: object) -> dict:
-        validated = self._validate(patch)
+        # A stale 1.2.0 tab must never replace an existing application preference.
+        migrate = isinstance(patch, dict) and set(patch) == {"migrate_language"}
+        validated = self._validate({"language": patch["migrate_language"]} if migrate else patch)
         with self._lock:
             temporary = self.path.with_name(f".settings-{uuid.uuid4().hex}.tmp")
             try:
-                settings = self._read() | validated
+                settings = self._read()
+                if migrate and "language" in settings:
+                    return self._response(settings)
+                settings.update(validated)
                 self._check_path(self.path)
                 self.path.parent.mkdir(parents=True, exist_ok=True)
                 with temporary.open("xb") as stream:
@@ -192,3 +240,12 @@ class SettingsStore:
                 else:
                     self._check_path(temporary)
                     temporary.unlink()
+
+
+def desktop_language(data_dir: Path) -> str:
+    """Read the same preference before the server starts, without writing defaults."""
+    try:
+        return SettingsStore(data_dir, data_dir.parent).language()
+    except (SettingsError, OSError, ValueError):
+        # The startup error dialog must also work when settings cannot be loaded.
+        return system_language()

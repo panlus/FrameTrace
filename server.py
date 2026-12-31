@@ -201,6 +201,7 @@ class FrameTraceServer(ThreadingHTTPServer):
         self.on_shutdown_request = None
         self.activate_token = ""
         self.on_activate_request = None
+        self.on_language_change = None
         self.window_id = ""
         self.static_dir, self.ui = select_static_directory(WORKSPACE, ui)
         state = user_workspace(WORKSPACE)
@@ -358,6 +359,26 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get("Sec-Fetch-Site", "") == "cross-site":
                 raise APIError(403, "cross_site", "已拒绝跨站请求。")
 
+    def _discard_body(self, length: int, *, timeout: float) -> None:
+        # Closing with unread bytes can reset the connection on Windows and hide
+        # the error response. Never parse a rejected payload or wait unboundedly.
+        remaining = min(max(length, 0), 2 * 1024 * 1024)
+        deadline = time.monotonic() + timeout
+        previous_timeout = self.connection.gettimeout()
+        try:
+            while remaining and (budget := deadline - time.monotonic()) > 0:
+                self.connection.settimeout(budget)
+                # One underlying receive per iteration lets the overall
+                # deadline advance even while a client drips small chunks.
+                chunk = self.rfile.read1(min(remaining, 65536))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+        except (OSError, TimeoutError):
+            pass
+        finally:
+            self.connection.settimeout(previous_timeout)
+
     def _body(self, *, limit_kb: int = 128) -> dict:
         if self.headers.get("Transfer-Encoding"):
             raise APIError(400, "invalid_body", "不支持分块请求。")
@@ -370,26 +391,9 @@ class Handler(BaseHTTPRequestHandler):
             length = int(lengths[0])
         except ValueError as exc:
             raise APIError(400, "content_length", "内容长度无效。") from exc
+        self._body_started = True
         if not 0 <= length <= limit_kb * 1024:
-            # Windows can reset the connection when unread upload bytes remain at
-            # close, hiding the 413 from a client that is still sending. Discard a
-            # bounded amount without parsing or allocating the oversized payload.
-            remaining = min(max(length, 0), 2 * 1024 * 1024)
-            deadline = time.monotonic() + 1.0
-            previous_timeout = self.connection.gettimeout()
-            try:
-                while remaining and (budget := deadline - time.monotonic()) > 0:
-                    self.connection.settimeout(budget)
-                    # One underlying receive per iteration lets the overall
-                    # deadline advance even while a client drips small chunks.
-                    chunk = self.rfile.read1(min(remaining, 65536))
-                    if not chunk:
-                        break
-                    remaining -= len(chunk)
-            except (OSError, TimeoutError):
-                pass
-            finally:
-                self.connection.settimeout(previous_timeout)
+            self._discard_body(length, timeout=1.0)
             raise APIError(413, "body_too_large", f"请求内容超过 {limit_kb} KB 限制。")
         payload = self.rfile.read(length)
         if len(payload) != length:
@@ -400,6 +404,13 @@ class Handler(BaseHTTPRequestHandler):
             raise APIError(400, "invalid_json", "JSON 内容无效。") from exc
         if not isinstance(data, dict):
             raise APIError(400, "invalid_json", "JSON 顶层必须是对象。")
+        return data
+
+    def _analysis_body(self) -> dict:
+        data = self._body()
+        if "report_language" not in data:
+            # Older clients lack the current tab's language. Snapshot the app default at submission.
+            data["report_language"] = self.server.settings.language()
         return data
 
     def do_GET(self):
@@ -421,6 +432,7 @@ class Handler(BaseHTTPRequestHandler):
         self._dispatch()
 
     def _dispatch(self):
+        self._body_started = False
         try:
             self._request_guard()
             if len(self.path) > 16384:
@@ -436,6 +448,14 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 raise APIError(405, "method_not_allowed", "此路径不支持该请求方法。")
         except APIError as exc:
+            # A guard, bad query or unknown route can reject a request before _body().
+            # Only drain a small, unambiguous upload. Never read a second body.
+            if not self._body_started and "Transfer-Encoding" not in self.headers:
+                sizes = self.headers.get_all("Content-Length", [])
+                if len(sizes) == 1 and re.fullmatch(r"[0-9]{1,6}", sizes[0]):
+                    length = int(sizes[0])
+                    if 0 < length <= 128 * 1024:
+                        self._discard_body(length, timeout=0.15)
             self._json({"error": {"code": exc.code, "message": exc.message}}, exc.status)
         except (SourceError, ValueError) as exc:
             self._json({"error": {"code": "invalid_input", "message": str(exc)}}, 400)
@@ -607,6 +627,8 @@ class Handler(BaseHTTPRequestHandler):
                 if Path(candidate) != self.server.store.download_directory:
                     self.server.store.prepare_directory_change()
             updated = self.server.settings.update(body)
+            if ("language" in body or "migrate_language" in body) and self.server.on_language_change:
+                self.server.on_language_change()
             if isinstance(body, dict) and "download_directory" in body:
                 self.server.apply_download_directory(updated["settings"]["download_directory"])
             if isinstance(body, dict) and ("download_quality" in body or "download_format" in body):
@@ -702,11 +724,13 @@ class Handler(BaseHTTPRequestHandler):
         elif method == "POST" and path == "/api/library":
             data = self._body()
             confirmed = self.server.resolver.confirmed(data.get("url", "")) if data.get("verified") is True else None
-            if confirmed is not None:
-                # Never turn client fields into verified metadata, including absent fields.
-                data = {**data, **{key: confirmed.get(key) for key in
+            preview = self.server.resolver.youtube_preview(data.get("url", "")) if data.get("verified") is False else None
+            metadata = confirmed or preview
+            if metadata is not None:
+                # Ignore client-supplied metadata even when only a public preview is available.
+                data = {**data, **{key: metadata.get(key) for key in
                         ("title", "author", "thumbnail_url", "duration")}}
-            item, created = self.server.store.save(data, confirmed_metadata=confirmed)
+            item, created = self.server.store.save(data, confirmed_metadata=confirmed, youtube_preview=preview)
             self._json({"item": item, "created": created, "enriched": confirmed is not None}, 201 if created else 200)
         elif method == "POST" and (match := re.fullmatch(r"/api/library/([1-9][0-9]{0,15})/(?:resolve|reparse)", path)):
             if self._body():
@@ -724,9 +748,15 @@ class Handler(BaseHTTPRequestHandler):
                 # Rechecking a saved link must give Discover the same verdict as a fresh lookup.
                 verdict = discovery_failure({"url": saved["url"], "source": saved["source"]}, exc,
                                             self.server.downloads.available_sources())
-                self._json({"error": {"code": exc.code, "message": str(exc)},
-                            "discovery": {key: verdict[key] for key in ("status", "error_code", "message", "can_download")}},
-                           status)
+                payload = {"error": {"code": exc.code, "message": str(exc)},
+                           "discovery": {key: verdict[key] for key in ("status", "error_code", "message", "can_download")}}
+                if exc.code == "youtube_bot_check":
+                    item = (self.server.store.enrich(item_id, exc.preview, youtube_preview=True)
+                            if exc.preview else self.server.store.get(item_id))
+                    if item is None:
+                        raise APIError(404, "not_found", "解析期间此收藏已被删除。")
+                    payload["item"] = item
+                self._json(payload, status)
                 return
             item = self.server.store.enrich(item_id, metadata)
             if item is None:
@@ -1051,9 +1081,9 @@ class Handler(BaseHTTPRequestHandler):
         elif method == "POST" and (match := re.fullmatch(r"/api/library/([1-9][0-9]{0,15})/reports", path)):
             if query:
                 raise APIError(400, "invalid_input", "创建分析报告不接受查询参数。")
-            data = self._body()
+            data = self._analysis_body()
             allowed = {
-                "provider_id", "vision_provider_id", "model", "vision_model", "vision_mode",
+                "report_language", "provider_id", "vision_provider_id", "model", "vision_model", "vision_mode",
                 "template", "thinking_enabled", "reasoning_effort", "temperature", "max_tokens",
                 "prompt_focus", "max_frames", "reuse_vision_cache", "web_search",
             }
@@ -1148,9 +1178,9 @@ class Handler(BaseHTTPRequestHandler):
         elif method == "POST" and (match := re.fullmatch(r"/api/library/([1-9][0-9]{0,15})/analyze", path)):
             if query:
                 raise APIError(400, "invalid_input", "深度分析不接受查询参数。")
-            data = self._body()
+            data = self._analysis_body()
             allowed = {
-                "provider_id", "vision_provider_id", "model", "vision_model", "vision_mode",
+                "report_language", "provider_id", "vision_provider_id", "model", "vision_model", "vision_mode",
                 "template", "thinking_enabled", "reasoning_effort", "temperature", "max_tokens",
                 "detector", "max_keyframe_interval", "max_frame_width", "transcribe_mode", "transcribe_model", "transcribe_language",
                 "prompt_focus", "max_frames", "force_preprocess", "force_transcribe", "reuse_vision_cache", "web_search",

@@ -18,7 +18,7 @@ AUTO = {"action": "auto"}
 CHECK = {"action": "check"}
 
 
-def release(tag="v1.2.1", **extra):
+def release(tag="v1.2.2", **extra):
     return {"tag_name": tag, "draft": False, "prerelease": False, "body": "<img onerror=alert(1)>", **extra}
 
 
@@ -36,9 +36,9 @@ class UpdateTests(unittest.TestCase):
             self.assertEqual(request(server, "GET", path)["status"], "idle")
             result = request(server, "POST", path, AUTO)
             self.assertTrue(result["notify"])
-            self.assertEqual((result["current"], result["version"]), ("1.2.0", "1.2.1"))
+            self.assertEqual((result["current"], result["version"]), ("1.2.1", "1.2.2"))
             self.assertEqual(result["notes"], release()["body"])
-            for body in ({"action": "enable", "enabled": 1}, {"action": "skip", "version": "1.2.2"},
+            for body in ({"action": "enable", "enabled": 1}, {"action": "skip", "version": "1.2.3"},
                          {"action": "auto", "url": "https://example.org"}, {"action": "write"}):
                 request(server, "POST", path, body, expected=400)
             self.latest.assert_called_once()
@@ -48,7 +48,7 @@ class UpdateTests(unittest.TestCase):
                 patch.object(os, "startfile", create=True) as launch:
             marker = "0123456789"
             origin = f"http://127.0.0.1:{srv.server_port}"
-            version = {"version": "1.2.1"}
+            version = {"version": "1.2.2"}
 
             def send(body=version, token=marker, site=origin):
                 conn = http.client.HTTPConnection("127.0.0.1", srv.server_port, timeout=3)
@@ -68,11 +68,11 @@ class UpdateTests(unittest.TestCase):
             self.assertEqual(send(token="other"), 403)
             self.assertEqual(send(site="https://example.org"), 403)
             self.assertEqual(send({**version, "url": "https://example.org"}), 400)
-            self.assertEqual(send({"version": "1.2.2"}), 400)
+            self.assertEqual(send({"version": "1.2.3"}), 400)
             launch.assert_not_called()
             self.assertEqual(send(), 200)
-            launch.assert_called_once_with(f"{BASE}/tag/v1.2.1")
-            asset = f"{BASE}/download/v1.2.1/FrameTrace-Setup-1.2.1.exe"
+            launch.assert_called_once_with(f"{BASE}/tag/v1.2.2")
+            asset = f"{BASE}/download/v1.2.2/FrameTrace-Setup-1.2.2.exe"
             self.latest.return_value = release(assets=[{"browser_download_url": asset}])
             srv.updates.perform(CHECK)
             launch.reset_mock()
@@ -83,28 +83,41 @@ class UpdateTests(unittest.TestCase):
             self.assertEqual(send(), 500)
             launch.assert_called_once_with(asset)
 
+    def test_previous_version_offers_current_windows_installer(self):
+        asset = f"{BASE}/download/v1.2.1/FrameTrace-Setup-1.2.1.exe"
+        self.latest.return_value = release("v1.2.1", assets=[{"browser_download_url": asset}])
+        with patch.object(updates.sys, "platform", "win32"):
+            with patch.object(updates, "__version__", "1.2.0"):
+                result = self.store.perform(CHECK)
+                self.assertTrue(result["notify"])
+                self.assertEqual(result["url"], asset)
+            # The same cache must not invite the upgraded application to install itself.
+            current = updates.UpdateStore(self.data, ROOT).perform(AUTO)
+            self.assertEqual(current["status"], "current")
+            self.assertFalse(current["notify"])
+
     def test_strict_versions(self):
         self.assertGreater(updates.version_tuple("1.10.0"), updates.version_tuple("v1.9.99"))
         for tag in ("v1.2.10", "2.0.0", "1.10.0"):
             self.latest.return_value = release(tag)
             self.assertEqual(self.store.perform(CHECK)["status"], "available")
-        for tag in ("1.2.0", "v1.2.0", "v1.1.7", "v1.1.10", "v1.1.4", "v1.0.99"):
+        for tag in ("1.2.1", "v1.2.1", "1.2.0", "v1.2.0", "v1.1.7", "v1.1.10", "v1.1.4", "v1.0.99"):
             self.latest.return_value = release(tag)
             self.assertEqual(self.store.perform(CHECK)["status"], "current")
         for invalid in [release(draft=True), release(prerelease=True), {}, *(
-                release(tag) for tag in ("v1.2", "1.2.1-rc1", "1.2.1+build", "01.2.1", "1.2.0/..", None))]:
+                release(tag) for tag in ("v1.2", "1.2.2-rc1", "1.2.2+build", "01.2.1", "1.2.0/..", None))]:
             self.latest.return_value = invalid
             self.assertEqual(self.store.perform(CHECK)["status"], "unavailable")
 
     def test_platform_assets_and_untrusted_urls(self):
-        for platform, filename in (("win32", "FrameTrace-Setup-1.2.1.exe"), ("darwin", "FrameTrace.dmg")):
-            url = f"{BASE}/download/v1.2.1/{filename}"
+        for platform, filename in (("win32", "FrameTrace-Setup-1.2.2.exe"), ("darwin", "FrameTrace.dmg")):
+            url = f"{BASE}/download/v1.2.2/{filename}"
             with patch.object(updates.sys, "platform", platform):
                 for remote in (url, url + "?redirect", url.replace("github.com", "github.com.invalid"), "javascript:alert(1)"):
                     self.latest.return_value = release(assets=[{"name": filename, "browser_download_url": remote}],
                                                        html_url="https://example.org")
                     result = self.store.perform(CHECK)
-                    self.assertEqual(result["url"], url if remote == url else BASE + "/tag/v1.2.1")
+                    self.assertEqual(result["url"], url if remote == url else BASE + "/tag/v1.2.2")
                     self.assertEqual(bool(result["platform"]), remote == url)
 
     def test_weekly_across_restarts_and_concurrent_tabs(self):
@@ -134,7 +147,7 @@ class UpdateTests(unittest.TestCase):
     def test_failed_rechecks_keep_available_release_and_notification_across_restarts(self):
         with patch.object(updates.time, "time", return_value=1800000000) as clock, \
                 patch.object(updates.sys, "platform", "win32"):
-            asset = f"{BASE}/download/v1.2.1/FrameTrace-Setup-1.2.1.exe"
+            asset = f"{BASE}/download/v1.2.2/FrameTrace-Setup-1.2.2.exe"
             self.latest.return_value = release(assets=[{"browser_download_url": asset}])
             cached = self.store.perform(AUTO)
             self.assertTrue(cached["notify"])
@@ -149,22 +162,22 @@ class UpdateTests(unittest.TestCase):
             self.store.perform({"action": "skip", "version": cached["version"]})
             self.assertFalse(self.store.perform(CHECK)["notify"])
             self.latest.side_effect = None
-            self.latest.return_value = release("v1.2.2")
+            self.latest.return_value = release("v1.2.3")
             self.assertTrue(self.store.perform(CHECK)["notify"])
 
     def test_snooze_skip_manual_and_newer(self):
         with patch.object(updates.time, "time", return_value=1800000000) as clock:
             self.store.perform(AUTO)
-            self.assertFalse(self.store.perform({"action": "later", "version": "1.2.1"})["notify"])
+            self.assertFalse(self.store.perform({"action": "later", "version": "1.2.2"})["notify"])
             clock.return_value += updates.DAY
             self.assertTrue(self.store.perform(AUTO)["notify"])
-            self.store.perform({"action": "skip", "version": "1.2.1"})
+            self.store.perform({"action": "skip", "version": "1.2.2"})
             restarted = updates.UpdateStore(self.data, ROOT)
             self.assertFalse(restarted.perform(AUTO)["notify"])
             manual = restarted.perform(CHECK)
             self.assertFalse(manual["notify"])
-            self.assertEqual(manual["version"], "1.2.1")
-            self.latest.return_value = release("1.2.2")
+            self.assertEqual(manual["version"], "1.2.2")
+            self.latest.return_value = release("1.2.3")
             self.assertTrue(restarted.perform(CHECK)["notify"])
 
     def test_disable_automatic(self):

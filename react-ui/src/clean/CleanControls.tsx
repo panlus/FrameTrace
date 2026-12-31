@@ -198,6 +198,7 @@ export function SegmentedStrip({
   value,
   onValueChange,
   ariaLabel,
+  allowReselect = false,
   fullWidth = false,
   disabled = false,
   className,
@@ -206,6 +207,7 @@ export function SegmentedStrip({
   value: string;
   onValueChange: (next: string) => void;
   ariaLabel?: string;
+  allowReselect?: boolean;
   fullWidth?: boolean;
   disabled?: boolean;
   className?: string;
@@ -219,7 +221,7 @@ export function SegmentedStrip({
           className="clean-seg-item"
           aria-pressed={item.value === value}
           disabled={itemDisabled}
-          onClick={() => { if (item.value !== value) onValueChange(item.value); }}
+          onClick={() => { if (allowReselect || item.value !== value) onValueChange(item.value); }}
         >{item.label}</button>
       </BeamHover>;
     })}

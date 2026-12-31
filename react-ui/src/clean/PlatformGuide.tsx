@@ -30,7 +30,7 @@ const guides: Record<Source, Hint> = {
     get link() { return t('单个视频、Shorts 或 youtu.be 链接。', 'A YouTube video, Short or youtu.be link.'); },
     get action() { return <>{t('粘贴', 'Paste a ')}{action(t('视频链接', 'video link'))}{t('可获取信息和下载公开视频。', ' to get details and download a public video.')}</>; },
     get failure() { return <>{t('换用', 'Use a ')}{action(t('公开 watch 视频页', 'public watch page'))}{t('，确认本机能访问 YouTube。', ' and check that YouTube is accessible.')}</>; },
-    get tools() { return t('信息和下载使用 yt-dlp。', 'Details and downloads use yt-dlp.'); },
+    get tools() { return t('解析和下载使用 yt-dlp。遇到人机验证时，帧迹仅通过 oEmbed 补充标题、作者和封面。', 'FrameTrace uses yt-dlp for video details and downloads. If YouTube asks for human verification, oEmbed can supply only the title, author and cover.'); },
   },
   bilibili: {
     hosts: ['bilibili.com', 'b23.tv'],

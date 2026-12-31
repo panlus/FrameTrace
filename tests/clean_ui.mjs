@@ -12,19 +12,19 @@ const apiContext = { module: { exports: {} } };
 vm.runInNewContext(transformSync(read('api.ts'), { loader: 'ts', format: 'cjs' }).code, apiContext);
 const { ApiError } = apiContext.module.exports;
 // Exercise the real translation store with isolated browser storage.
-function languageHarness() {
+function languageHarness(saveLanguage) {
   const storage = new Map();
   function load() {
     const analysis = { module: { exports: {} } };
     vm.runInNewContext(transformSync(read('clean/analysisMessages.ts'), { loader: 'ts', format: 'cjs' }).code, analysis);
     const context = {
-      module: { exports: {} }, window: { localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) } },
-      require: name => name === '../api' ? apiContext.module.exports : name === './analysisMessages' ? analysis.module.exports : name === 'react' ? { useSyncExternalStore: (_, snapshot) => snapshot() } : require(name),
+      module: { exports: {} }, window: { localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) } },
+      require: name => name === '../api' ? { ...apiContext.module.exports, api: { saveLanguage } } : name === './analysisMessages' ? analysis.module.exports : name === 'react' ? { useSyncExternalStore: (_, snapshot) => snapshot() } : require(name),
     };
     vm.runInNewContext(transformSync(read('clean/i18n.ts'), { loader: 'ts', format: 'cjs' }).code, context);
     return context.module.exports;
   }
-  return { load };
+  return { load, storage };
 }
 const language = languageHarness().load();
 test('language survives reload and renders the same discovery result without changing content', () => {
@@ -56,6 +56,175 @@ test('language survives reload and renders the same discovery result without cha
   assert.equal(input.notes, '保留这段笔记');
   assert.match(read('clean/CleanApp.tsx'), /clean-rail-footer[\s\S]*语言 \/ Language/);
 });
+test('system default stays automatic until a deliberate selection (including the active option)', async () => {
+  const sent = [];
+  const { load, storage } = languageHarness(async patch => { sent.push({ ...patch }); });
+  for (const language of ['en', 'zh']) {
+    const view = load();
+    await view.initializeLanguage({ system_language: language, settings: {} });
+    assert.equal(view.useLanguage(), language);
+    assert.equal(storage.size, 0);
+  }
+  assert.deepEqual(sent, []);
+  const view = load();
+  await view.initializeLanguage({ system_language: 'en', settings: {} });
+  await view.setLanguage('en');
+  assert.deepEqual(sent, [{ language: 'en' }]);
+  assert.ok(!storage.has('ft_language'));
+  assert.match(read('clean/CleanApp.tsx'), /ariaLabel="语言 \/ Language"[^>]*allowReselect/);
+});
+
+test('1.2.0 imports only valid choices once and never replaces the workspace setting', async () => {
+  for (const old of ['zh', 'en', 'xx']) {
+    const sent = [];
+    const { load, storage } = languageHarness(async patch => {
+      sent.push({ ...patch });
+      return { settings: { language: patch.migrate_language } };
+    });
+    storage.set('ft_language', old);
+    const view = load();
+    const initial = { system_language: old === 'en' ? 'zh' : 'en', settings: {} };
+    await view.initializeLanguage(initial);
+    await view.initializeLanguage(initial);
+    assert.equal(view.useLanguage(), old === 'zh' ? 'zh' : 'en');
+    assert.deepEqual(sent, old === 'xx' ? [] : [{ migrate_language: old }]);
+    if (old !== 'xx') assert.ok(!storage.has('ft_language'));
+    storage.set('ft_language', 'zh');
+    const anotherPort = load();
+    await anotherPort.initializeLanguage({ system_language: 'zh', settings: { language: 'en' } });
+    assert.equal(anotherPort.useLanguage(), 'en');
+    assert.ok(!storage.has('ft_language'));
+    assert.equal(sent.length, old === 'xx' ? 0 : 1);
+  }
+});
+
+test('late imports never roll back a click, failed imports keep the old selection for retry', async () => {
+  let release;
+  const { load, storage } = languageHarness(async patch => {
+    if (patch.migrate_language) return new Promise(resolve => { release = resolve; });
+  });
+  storage.set('ft_language', 'en');
+  const view = load();
+  const pending = view.initializeLanguage({ system_language: 'zh', settings: {} });
+  assert.equal(view.useLanguage(), 'en');
+  await view.setLanguage('zh');
+  release({ settings: { language: 'en' } });
+  await pending;
+  assert.equal(view.useLanguage(), 'zh');
+  const failed = languageHarness(async () => { throw Error('read-only'); });
+  failed.storage.set('ft_language', 'en');
+  const retry = failed.load();
+  await assert.rejects(retry.initializeLanguage({ system_language: 'zh', settings: {} }), /read-only/);
+  assert.equal(failed.storage.get('ft_language'), 'en');
+  assert.equal(retry.useLanguage(), 'en');
+});
+
+test('a choice made during a settings read retry beats a stale GET', async () => {
+  const writes = [];
+  const { load, storage } = languageHarness(async patch => { writes.push({ ...patch }); });
+  const view = load();
+  await view.initializeLanguage(null);
+  await view.setLanguage('en');
+  await view.initializeLanguage({ system_language: 'zh', settings: { language: 'zh' } });
+  assert.equal(view.useLanguage(), 'en');
+  assert.deepEqual(writes, [{ language: 'en' }]);
+  assert.ok(!storage.has('ft_language'));
+});
+
+test('rapid language clicks are committed in order, failed changes restore the last saved value', async () => {
+  let release;
+  const sent = [];
+  const { load } = languageHarness(async patch => {
+    sent.push(patch.language);
+    if (sent.length === 1) return new Promise(resolve => { release = resolve; });
+    if (sent.length === 3) throw Error('write denied');
+  });
+  const view = load();
+  await view.initializeLanguage({ system_language: 'zh', settings: { language: 'en' } });
+  const first = view.setLanguage('zh');
+  const latest = view.setLanguage('en');
+  await Promise.resolve();
+  assert.equal(view.useLanguage(), 'en');
+  assert.deepEqual(sent, ['zh']);
+  release();
+  await Promise.all([first, latest]);
+  assert.deepEqual(sent, ['zh', 'en']);
+  await assert.rejects(view.setLanguage('zh'), /write denied/);
+  assert.equal(view.useLanguage(), 'en');
+});
+
+test('analysis submits the current UI language independently of speech, reuse and skipped transcription', async () => {
+  const view = languageHarness(async () => {}).load();
+  await view.initializeLanguage({ system_language: 'en', settings: {} });
+  const dialog = read('clean/CleanAnalyzeDialog.tsx');
+  const source = dialog.slice(dialog.indexOf('async function handleSubmit'), dialog.indexOf('async function handleCancel'));
+  const { code } = transformSync(source, { loader: 'tsx' });
+  const sent = [];
+  async function submit(transcribeLanguage, transcribeMode = 'speech', hasLocalAssets = false) {
+    const form = {
+      language: view.useLanguage(), bookmark: { id: 7 }, selectedProvider: { id: 'fixture' }, effectiveModelId: 'model',
+      submitting: false, formLocked: false, setSubmitting() {}, template: 'auto', resolvedVisionMode: 'auto',
+      temperature: '0.3', thinkingActive: false, reasoningEffort: 'off', maxTokens: 'auto', MAX_TIER_FRAMES: 64,
+      detector: 'auto', requestedInterval: 10, requestedWidth: 1280, showVisionEyePicker: false, webSearch: false,
+      hasLocalAssets, editingLocalAssets: false, forcePreprocess: false, forceTranscribe: false,
+      transcribeLanguage, transcribeMode, promptFocus: '', onStart: (_, payload) => sent.push(payload),
+      uiError: error => error, notify: error => { throw error; },
+    };
+    vm.runInNewContext(code, form);
+    await form.handleSubmit({ preventDefault() {} });
+  }
+  await submit('zh');
+  await view.setLanguage('zh');
+  await submit('en');
+  await submit('en', 'speech', true);
+  await view.setLanguage('en');
+  await submit('zh', 'none');
+  assert.deepEqual(sent.map(p => [p.report_language, p.transcribe_mode, p.transcribe_language]), [
+    ['en', 'speech', 'zh'], ['zh', 'speech', 'en'], ['zh', 'auto', undefined], ['en', 'none', undefined],
+  ]);
+});
+
+test('local AI setup messages follow language switches without rewriting paths or diagnostics', async () => {
+  const ui = languageHarness().load();
+  const en = '步骤 1/4：Create the local AI environment (tools/analysis/.venv) ...';
+  const zh = '步骤 1/4：创建本地 AI 镜头切分与语音转录虚拟环境 (tools/analysis/.venv) ...';
+  const detail = 'OSError: D:/素材库/工具/python.exe';
+  const failed = '初始化未完成（退出码 -1）：' + detail;
+  const zhRetry = '初始化未完成（退出码 2）：请检查网络连接后，在安装目录运行 setup-local-ai.cmd 补装。';
+  const macRetry = '初始化未完成（退出码 1）：Reinstall local AI from the menu bar.';
+  assert.equal(ui.localizedMessage(macRetry), '初始化未完成（退出码 1）：请从菜单栏重新安装本地 AI。');
+  assert.equal(ui.localizedMessage('初始化未完成（退出码 1）：退出码 1'), '初始化未完成（退出码 1）');
+  assert.equal(ui.localizedMessage(en), zh);
+  await ui.setLanguage('en');
+  for (const step of [zh, en]) {
+    assert.equal(ui.localizedMessage(step), 'Step 1/4 · Create the local AI environment (tools/analysis/.venv) ...');
+  }
+  assert.equal(ui.localizedMessage('步骤 2/4：升级虚拟环境 pip'), 'Step 2/4 · Update pip in the virtual environment');
+  assert.equal(ui.localizedMessage('步骤 3/5：修复人声分离的 audioread 音频读取组件 ...'),
+    'Step 3/5 · Repair audioread for vocal separation ...');
+  assert.equal(ui.localizedMessage('步骤 3/4：Installing D:/素材库/torch'), 'Step 3/4 · Installing D:/素材库/torch');
+  assert.equal(ui.localizedMessage(zhRetry),
+    'Local AI setup failed (exit code 2): Check your network connection and run setup-local-ai.cmd in the installation directory.');
+  assert.equal(ui.localizedMessage(failed), 'Local AI setup failed (exit code -1): ' + detail);
+  assert.equal(ui.localizedMessage('初始化未完成（退出码 1）：退出码 1'), 'Local AI setup failed (exit code 1)');
+  assert.equal(ui.localizedMessage('初始化启动失败：' + detail), 'Could not start local AI setup: ' + detail);
+  await ui.setLanguage('zh');
+  assert.equal(ui.localizedMessage(en), zh);
+  assert.equal(ui.localizedMessage(failed), failed);
+  assert.equal(ui.localizedMessage('步骤 3/4：Installing D:/素材库/torch'), '步骤 3/4：Installing D:/素材库/torch');
+  assert.equal(ui.localizedMessage('Install PyTorch'), 'Install PyTorch');
+});
+
+test('reader uses one intrinsic label column and keeps both full-width switches inside their cells', () => {
+  const css = read('cult-tailwind.css');
+  assert.match(css, /\.clean-outline-prefs-body\s*\{[^}]*grid-template-columns:\s*minmax\(2\.5rem,\s*max-content\)\s+minmax\(0,\s*1fr\)/);
+  assert.match(css, /\.clean-reader-pref-row\s*\{[^}]*grid-column:\s*1\s*\/\s*-1;[^}]*grid-template-columns:\s*subgrid/);
+  const controls = read('clean/CleanReports.tsx').split('function ReaderPrefsBar')[1].split('function ChapterFigureGroup')[0];
+  assert.match(controls, /'字号', 'Text size'/);
+  assert.match(controls, /'重点', 'Emphasis'/);
+  assert.equal(controls.match(/fullWidth className="box-border"/g)?.length, 2);
+});
+
 test('existing notices and errors follow language changes without translating user data', () => {
   const ui = languageHarness().load();
   const notice = ui.msg('已将「你好」加入原视频。', 'Added “你好” to the video.');
@@ -112,6 +281,8 @@ test('clean presentation restricts inline styles to virtual geometry and drag st
   }
 });
 
+const thumbnailModule = { module: { exports: {} }, URL };
+vm.runInNewContext(transformSync(read('thumbnails.ts'), { loader: 'ts', format: 'cjs' }).code, thumbnailModule);
 function cardHarness() {
   const states = []; let cursor = 0;
   const code = transformSync(read('clean/CleanCard.tsx'), { loader: 'tsx', format: 'cjs', jsx: 'automatic' }).code;
@@ -121,7 +292,7 @@ function cardHarness() {
     if (name === 'react/jsx-runtime') return require(name);
     if (name === 'motion/react') return { motion: { div: 'MotionDiv' }, MotionConfig: 'MotionConfig' };
     if (name === 'radix-ui') return { DropdownMenu: Object.fromEntries(['Root', 'Trigger', 'Portal', 'Content', 'Item'].map(key => [key, `Menu${key}`])) };
-    if (name === '../thumbnails') return { cardThumbnail: () => null, safeThumbnailUrl: () => null };
+    if (name === '../thumbnails') return thumbnailModule.module.exports;
     if (name === '../api') return { safeExternalUrl: url => url };
     if (name === './PlatformGuide') return guideHarness();
     if (name === './CleanControls') {
@@ -162,32 +333,43 @@ function guideHarness() {
   vm.runInNewContext(transformSync(read('clean/PlatformGuide.tsx'), { loader: 'tsx', format: 'cjs', jsx: 'automatic' }).code, context);
   return context.module.exports;
 }
-test('Discover submits only links or share copy and never offers external search', async () => {
-  const calls = [], states = [];
+function discoverHarness(api, props = {}) {
+  const metadata = { module: { exports: {} }, require: () => thumbnailModule.module.exports };
+  vm.runInNewContext(transformSync(read('metadata.ts'), { loader: 'ts', format: 'cjs' }).code, metadata);
+  const states = [];
   let cursor = 0;
   const context = { module: { exports: {} }, AbortController, require: name => {
     if (name === './i18n') return language;
     if (name === 'react/jsx-runtime') return require(name);
     if (name === 'react') return {
-      useEffect() {}, useMemo: fn => fn(), useRef: current => ({ current }),
+      useEffect() {}, useMemo: fn => fn(), useRef: current => states[cursor++] ??= { current },
       useState: value => {
         const i = cursor++;
         if (!(i in states)) states[i] = value;
-        return [states[i], next => { states[i] = next; }];
+        return [states[i], next => { states[i] = typeof next === 'function' ? next(states[i]) : next; }];
       },
     };
-    if (name === '../api') return { safeExternalUrl: url => url, api: { discover: async term => {
-      calls.push(term);
-      return { status: 'external', external_url: 'https://example.org/search', items: [], message: '' };
-    } } };
+    if (name === '../api') return { ApiError, safeExternalUrl: url => url, isAbort: () => false, api };
+    if (name === '../metadata') return metadata.module.exports;
+    if (name === '../taskPresentation') return { taskForUrl: () => undefined };
     if (name === '../librarySort') return { sortBookmarks: () => [] };
     if (name === './PlatformGuide') return guideHarness();
     return new Proxy({}, { get: (_, key) => String(key) });
   } };
   vm.runInNewContext(transformSync(read('clean/CleanDiscover.tsx'), { loader: 'tsx', format: 'cjs', jsx: 'automatic' }).code, context);
-  function render() {
+  return () => {
     cursor = 0;
-    const nodes = descendants(context.module.exports.CleanDiscover({ active: true, bookmarks: [], folders: [], tasks: [] }));
+    return descendants(context.module.exports.CleanDiscover({ active: true, bookmarks: [], folders: [], tasks: [], ...props }));
+  };
+}
+test('Discover submits only links or share copy and never offers external search', async () => {
+  const calls = [];
+  const view = discoverHarness({ discover: async term => {
+    calls.push(term);
+    return { status: 'external', external_url: 'https://example.org/search', items: [], message: '' };
+  } });
+  function render() {
+    const nodes = view();
     const submit = nodes.find(node => node.props.type === 'submit');
     assert.equal(words(submit), '解析链接');
     assert.ok(!submit.props.loadingText);
@@ -927,7 +1109,7 @@ function libraryHarness(items, api = {}, props = {}) {
     if (name === './i18n') return language;
     if (name === 'react/jsx-runtime') return require(name);
     if (name === 'react') return hooks;
-    if (name === '../api') return { api };
+    if (name === '../api') return { api, ApiError };
     if (name === '../librarySort') return sorting.module.exports;
     if (name === './filtering') return filtering.module.exports;
     if (name === '../taskPresentation') return { taskForUrl: () => undefined };
@@ -1117,6 +1299,126 @@ test('folder identity safely renders all persistent icon/color pairs and unknown
   assert.equal(empty.props.children[0].props['data-color'], undefined);
 });
 
+
+const youtubeCheck = {
+  status: 'unverified', error_code: 'youtube_bot_check', can_download: false,
+  message: 'YouTube 要求进行人机验证，当前网络 IP 可能受到限制。请尝试切换网络后重新解析，或稍后重试。',
+};
+const youtubePreview = {
+  source: 'youtube', url: 'https://www.youtube.com/watch?v=ZJeEhfhyO5Q', title: 'Blender',
+  author: 'Studio', thumbnail_url: 'https://i.ytimg.com/vi/ZJeEhfhyO5Q/hqdefault.jpg',
+  metadata_status: 'partial', missing_fields: ['duration'], duration: null, verified: false,
+};
+test('YouTube human verification keeps discovery, retry and download advice distinct across language changes', () => {
+  const ui = languageHarness().load();
+  const retry = ui.uiError(new ApiError(youtubeCheck.message, 502, youtubeCheck.error_code, youtubeCheck));
+  const download = youtubeCheck.message.replace('重新解析', '重新下载');
+  const result = { ...youtubeCheck, items: [youtubePreview] };
+  assert.equal(ui.discoveryMessage(result), youtubeCheck.message);
+  assert.equal(ui.localizedMessage(retry), youtubeCheck.message);
+  assert.equal(ui.localizedMessage(download, youtubeCheck.error_code), download);
+  ui.setLanguage('en');
+  assert.match(ui.discoveryMessage(result), /human.*IP address.*resolve.*bookmark/i);
+  assert.doesNotMatch(ui.discoveryMessage(result), /sign.in|download/i);
+  assert.match(ui.localizedMessage(retry), /human.*resolve/i);
+  assert.match(ui.localizedMessage(download, youtubeCheck.error_code), /human.*download again/i);
+  for (const code of ['login_required', 'restricted', 'deleted']) {
+    assert.doesNotMatch(ui.discoveryMessage({ ...result, status: 'unavailable', error_code: code }), /human|bookmark/i);
+  }
+});
+test('Discover keeps the YouTube preview after a failed retry and refreshes the same saved card on recovery', async () => {
+  const { CleanCard } = cardHarness();
+  const calls = [], bookmarks = [];
+  const empty = { ...youtubePreview, author: '', thumbnail_url: null, title: '待核实的 YouTube 链接', metadata_status: 'unverified' };
+  const render = discoverHarness({
+    async discover() {
+      calls.push('discover');
+      return { ...youtubeCheck, items: [calls.length === 1 ? youtubePreview : empty] };
+    },
+    async saveBookmark(item) {
+      calls.push('save');
+      return { item: { ...item, id: 7, notes: '笔记', tags: ['tag'], folder_id: 3 } };
+    },
+    async resolveBookmark(id) {
+      calls.push(id);
+      const saved = { ...bookmarks[0], title: '自定标题' };
+      if (calls.length === 4) throw new ApiError(youtubeCheck.message, 502, youtubeCheck.error_code, youtubeCheck, saved);
+      const { missing_fields, ...bookmark } = saved;
+      return { item: { ...bookmark, verified: true, duration: 94 }, missing_fields: [], discovery: { can_download: true, message: '已获取视频信息。' } };
+    },
+  }, { actions: {}, bookmarks, notify() {}, replaceItem: item => { bookmarks[0] = item; } });
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  const card = () => render().find(node => node.type === 'CleanCard').props;
+  const retry = () => render().find(node => node.type === 'Button' && words(node) === '重试').props.onClick();
+  render().find(node => node.type === 'SearchField').props.onChange({ target: { value: 'https://youtu.be/ZJeEhfhyO5Q' } });
+  render().find(node => node.type === 'form').props.onSubmit({ preventDefault() {} });
+  await tick();
+  assert.match(words(CleanCard(card())), /信息不完整.*收藏/);
+  assert.doesNotMatch(words(CleanCard(card())), /已解析|下载/);
+  assert.doesNotMatch(words(render()), /查看平台设置/);
+  retry(); await tick();
+  assert.equal(card().item.title, youtubePreview.title);
+  card().onSave(); await tick();
+  retry(); await tick();
+  assert.equal(card().item.title, '自定标题');
+  assert.equal(card().item.author, 'Studio');
+  assert.equal(card().item.thumbnail_url, youtubePreview.thumbnail_url);
+  assert.equal(card().item.verified, false);
+  assert.equal(card().downloadAllowed, false);
+  assert.match(words(CleanCard({ ...card(), item: empty })), /待核实/);
+  retry(); await tick();
+  assert.deepEqual(calls, ['discover', 'discover', 'save', 7, 7]);
+  assert.equal(card().item.verified, true);
+  assert.equal(card().item.duration, 94);
+  assert.equal(card().item.missing_fields?.length, 0);
+  assert.equal(card().item.notes, '笔记');
+  assert.match(words(CleanCard(card())), /已解析.*下载/);
+});
+test('a saved YouTube placeholder can display a fresh preview before the library has its cover', async () => {
+  const { CleanCard } = cardHarness();
+  const saved = { ...fixture, url: youtubePreview.url, title: '待核实的 YouTube 链接', author: '', thumbnail_url: null, verified: false };
+  const bookmarks = [saved];
+  const render = discoverHarness({
+    async discover() { return { ...youtubeCheck, items: [youtubePreview] }; },
+  }, { actions: { downloadSources: ['youtube'] }, bookmarks });
+  render().find(node => node.type === 'SearchField').props.onChange({ target: { value: youtubePreview.url } });
+  render().find(node => node.type === 'form').props.onSubmit({ preventDefault() {} });
+  await new Promise(resolve => setImmediate(resolve));
+  const card = render().find(node => node.type === 'CleanCard').props;
+  assert.equal(card.item.title, youtubePreview.title);
+  assert.equal(card.item.author, youtubePreview.author);
+  assert.equal(card.item.verified, false);
+  const image = descendants(CleanCard(card)).find(node => node.type === 'img');
+  assert.equal(image.props.src, '/api/library/7/thumbnail');
+  const target = { src: image.props.src, getAttribute(name) { return this[name]; } };
+  image.props.onError({ currentTarget: target });
+  assert.equal(target.src, youtubePreview.thumbnail_url);
+  assert.equal(image.props.referrerPolicy, 'no-referrer');
+  bookmarks[0] = { ...saved, verified: true, metadata_resolved_at: '2026-12-30T16:00:00Z' };
+  assert.doesNotMatch(words(render()), /人机验证/);
+  assert.equal(render().find(node => node.type === 'CleanCard').props.downloadAllowed, true);
+});
+test('a failed library resolve adopts only the saved YouTube preview and keeps retry available', async () => {
+  const { CleanCard } = cardHarness();
+  const saved = { ...fixture, ...youtubePreview, title: '自定标题', notes: '笔记' };
+  const updates = [], help = [];
+  const items = [{ ...saved, author: '', thumbnail_url: null }];
+  const render = libraryHarness(items, {
+    async resolveBookmark() { throw new ApiError(youtubeCheck.message, 502, youtubeCheck.error_code, youtubeCheck, saved); },
+  }, { actions: { platformHelp: () => help.push(true) }, notify() {}, replaceItem: item => updates.push(item) });
+  render().grid.cells[0].content.props.onResolve();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(updates, [saved]);
+  assert.deepEqual(help, []);
+  const cell = render().grid.cells[0].content.props;
+  assert.equal(language.localizedMessage(cell.cardError), youtubeCheck.message);
+  const card = CleanCard({ ...cell, item: saved });
+  assert.match(words(card), /信息不完整.*人机验证.*尝试下载/);
+  assert.ok(descendants(card).some(n => n.props['aria-label'] === '重新补全元数据' && !n.props.disabled));
+  // A subsequent successful retry in Discover updates the shared bookmark.
+  items[0] = { ...saved, verified: true, metadata_resolved_at: '2026-12-30T16:00:00Z' };
+  assert.equal(render().grid.cells[0].content.props.cardError, undefined);
+});
 
 test('download actions follow the current platform and the link verdict', () => {
   const { CleanCard } = cardHarness();

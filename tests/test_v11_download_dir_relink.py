@@ -211,6 +211,7 @@ class CustomDownloadDirAndRelinkTests(unittest.TestCase):
 
             with patch("frametrace.downloads.subprocess.Popen", side_effect=fake_popen), \
                  patch("frametrace.downloads.WindowsProcessOwner", side_effect=lambda proc: type("O", (), {"stop": lambda s: None, "close": lambda s: None})()), \
+                 patch("frametrace.downloads._probe_av", return_value=True), \
                  patch("frametrace.downloads.find_ffmpeg", return_value=None):
                 task = manager.start(video()["url"])
                 worker = manager._workers.get(task["id"])

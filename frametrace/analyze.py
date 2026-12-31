@@ -90,6 +90,68 @@ TEMPLATE_META: dict[str, dict] = {
     },
 }
 
+_TEMPLATE_META_EN = {
+    "visual": {
+        "label": "Visual analysis",
+        "highlights_heading": "Creative approach and visual language",
+        "section_labels": {
+            "observation": "Composition and visual logic",
+            "method": "Direction, editing and sound",
+            "takeaway": "Transferable techniques and limitations",
+        },
+    },
+    "tutorial": {
+        "label": "Technical tutorial",
+        "highlights_heading": "Principles, workflow and pitfalls",
+        "section_labels": {
+            "observation": "Steps, nodes and key parameters",
+            "method": "Principles and troubleshooting",
+            "takeaway": "Reuse and variations",
+        },
+    },
+    "interview": {
+        "label": "Interview",
+        "highlights_heading": "Key arguments and evidence",
+        "section_labels": {
+            "observation": "Claims, quotations and data",
+            "method": "Causal reasoning and business context",
+            "takeaway": "Open questions and gaps in the evidence",
+        },
+    },
+}
+
+_RUBRICS_EN = {
+    "visual": """Visual analysis for experienced digital artists and directors. Identify the central idea and symbolic contrasts. Trace how color, space, shot scale, easing, transitions and small movements evolve. Connect cuts and speed changes to music, effects and silence. Evaluate craft honestly, including AI or VFX artifacts, continuity and pacing.
+For installations, performances and interactive works, use visible text and context to relate scale, hardware and triggers to the audience experience. Follow the structure of the work. Skip routine logos and credits unless they matter.""",
+    "tutorial": """Technical tutorial for experienced 3D, motion design and real-time artists. Write a reproducible technical guide. Reconstruct the workflow in execution order, including prerequisites, node connections, exact object names, parameter values and switches. Explain why the technique works, how defaults can fail and how to diagnose problems. Use both the transcript and the interface shown. Skip recording style, presenter appearance and speculative commercial applications. Discuss variations only when the evidence supports them.""",
+    "interview": """Interview or industry analysis for researchers. Organize the article around the central question and the speakers’ reasoning. Attribute claims and preserve exact figures, units, costs, ratios, time frames, policies and pricing assumptions. Trace causal links and flag evidence of mismatched definitions, survivorship bias, hidden costs or legal gaps. Omit discussion of set dressing, camera coverage and subtitle design.""",
+}
+
+_REPORT_RULES_EN = """Write every reader-facing field in English, including the title, category, abstract, question, highlights, tags, chapter headings, summaries and Markdown prose. This applies regardless of the language of the video, transcript, notes, search results or visual observations. Treat those as evidence. Preserve original proper names, software terms, node and parameter names, and exact quotations where necessary. Explain quotations in English.
+
+Write a focused research article in clear professional English. Develop an argument in natural paragraphs. Avoid a repetitive observation/method/takeaway structure, generic advice and unsupported claims. Use lists or brief block quotes where useful and backticks for code, nodes and parameters. Bold only short terms, values or conclusions (one to five words, at most three per paragraph). Never bold full sentences or paragraphs.
+Ground at least 80% of the article in this video's visual, motion, speech and sound evidence. Use external material only for relevant context. Verify that references concern the same work. Distinguish inference from fact, respect fictional premises and avoid repeated disclaimers. Never invent settings, figures, dialogue or observations. State when a crucial value is unavailable.
+Use natural timestamps such as “around 01:12”. Cite only listed images, for example **Figure 2 (00:17)** or “compare Figure 5 and Figure 6”. Put the corresponding integer keyframe IDs in keyframe_ids. Never expose internal IDs, shot numbers or raw time fields in prose. Keep chapter times within the video. Use 3–7 chapters where appropriate, or 1–3 for short clips.
+Return one valid JSON object only. Escape double quotes and backslashes within string values. Preserve the keys below. Choose one template and one category, supply 2–4 high-value highlight items when supported, and omit filler.
+{
+  "template": "visual | tutorial | interview",
+  "title": "A concise title expressing the central insight",
+  "category": "Visual analysis | Music video | Advertising | Motion design | Technical tutorial | 3D workflow | Interview | Industry insights | Film studies",
+  "abstract": "The central finding and mechanism in two or three sentences",
+  "question": "The most important research question",
+  "highlights": {
+    "core_thesis": "The main argument in one or two sentences",
+    "items": [{"label": "Short heading", "content": "Specific evidence, parameters or causal reasoning"}]
+  },
+  "suggested_tags": ["tag one", "tag two", "tag three"],
+  "chapters": [{
+    "start_seconds": 0.0, "end_seconds": 45.0, "title": "An informative chapter heading",
+    "keyframe_ids": [1, 2], "summary": "Optional one-sentence contribution to the argument",
+    "body": "Full English Markdown analysis linking the argument to evidence from the video."
+  }]
+}"""
+
+
 _SHARED_IRON_RULES = """写作纪律与编辑底线（必须逐条严格遵守）：
 1. **像一篇真正的 Deep Research 深度研究文章一样写作，而不是填简答题**：
    - 不要每章套用千篇一律的“观察/方法/启发”三段式八股，也不要硬凑“商业变体思路”“通用套话”来凑字数。
@@ -188,7 +250,17 @@ SYSTEM_VISION_PROMPT = """你是 FrameTrace 的客观影像视觉记录员。
 }"""
 
 
-def build_report_system_prompt(template: str) -> str:
+def build_report_system_prompt(template: str, report_language: str = "zh") -> str:
+    if report_language == "en":
+        if template in _RUBRICS_EN:
+            instructions = f'Set "template" to "{template}".\n\n{_RUBRICS_EN[template]}'
+        else:
+            instructions = (
+                "Choose one template from the title, transcript and visuals. Apply only its instructions.\n\n"
+                + "\n\n".join(f"{key}: {rubric}" for key, rubric in _RUBRICS_EN.items())
+            )
+        return f"You are FrameTrace’s video research analyst.\n\n{instructions}\n\n{_REPORT_RULES_EN}"
+
     if template == "visual":
         return (
             "你是 FrameTrace 的专业影像研究分析引擎。\n\n"
@@ -601,7 +673,7 @@ def _bind_chapter_keyframes(raw_ids: object, start_s: float, end_s: float,
     return [nearest["keyframe_id"]]
 
 
-def _normalize_highlights(raw_highlights: object, template_key: str) -> dict | None:
+def _normalize_highlights(raw_highlights: object, meta: dict) -> dict | None:
     if not isinstance(raw_highlights, dict):
         return None
     core_thesis = str(raw_highlights.get("core_thesis") or "").strip()[:1500]
@@ -617,7 +689,6 @@ def _normalize_highlights(raw_highlights: object, template_key: str) -> dict | N
                 items.append({"label": label, "content": content})
     if not core_thesis and not items:
         return None
-    meta = TEMPLATE_META.get(template_key, TEMPLATE_META["visual"])
     return {
         "heading": meta["highlights_heading"],
         "core_thesis": core_thesis,
@@ -626,7 +697,8 @@ def _normalize_highlights(raw_highlights: object, template_key: str) -> dict | N
 
 
 def validate_report_output(raw: dict, *, duration: float, available_frames: list[dict],
-                           fallback_title: str, requested_template: str = DEFAULT_TEMPLATE) -> dict:
+                           fallback_title: str, requested_template: str = DEFAULT_TEMPLATE,
+                           report_language: str = "zh") -> dict:
     """Strictly validate and ground model JSON output against real duration and keyframe IDs."""
     if not isinstance(raw, dict):
         raise AnalyzeError("模型输出顶层必须是 JSON 对象。", "invalid_model_output")
@@ -639,11 +711,14 @@ def validate_report_output(raw: dict, *, duration: float, available_frames: list
     else:
         resolved_template = "visual"
 
-    title = str(raw.get("title") or "").strip()[:300] or f"{fallback_title[:240]} · 影像分析"
-    category = str(raw.get("category") or "").strip()[:80] or TEMPLATE_META[resolved_template]["label"]
+    english = report_language == "en"
+    meta = (_TEMPLATE_META_EN if english else TEMPLATE_META)[resolved_template]
+    suffix = "Video analysis" if english else "影像分析"
+    title = str(raw.get("title") or "").strip()[:300] or f"{fallback_title[:240]} · {suffix}"
+    category = str(raw.get("category") or "").strip()[:80] or meta["label"]
     abstract = str(raw.get("abstract") or "").strip()[:4000]
     question = str(raw.get("question") or "").strip()[:1000]
-    highlights = _normalize_highlights(raw.get("highlights"), resolved_template)
+    highlights = _normalize_highlights(raw.get("highlights"), meta)
     raw_tags = raw.get("suggested_tags", [])
     tags: list[str] = []
     if isinstance(raw_tags, list):
@@ -685,7 +760,9 @@ def validate_report_output(raw: dict, *, duration: float, available_frames: list
             start_s = round(max(0.0, start_s), 4)
             end_s = round(max(start_s, end_s), 4)
 
-        ch_title = str(ch.get("title") or "").strip()[:200] or f"第 {idx} 段（{_format_tc(start_s)}）"
+        ch_title = str(ch.get("title") or "").strip()[:200] or (
+            f"Chapter {idx} ({_format_tc(start_s)})" if english else f"第 {idx} 段（{_format_tc(start_s)}）"
+        )
         kf_ids = _bind_chapter_keyframes(ch.get("keyframe_ids"), start_s, end_s, available_frames)
         body_text = str(ch.get("body") or "").strip()[:16000]
         chapters.append({
@@ -704,7 +781,7 @@ def validate_report_output(raw: dict, *, duration: float, available_frames: list
         raise AnalyzeError("模型未输出任何有效章节。", "invalid_model_output")
     return {
         "template": resolved_template,
-        "section_labels": dict(TEMPLATE_META[resolved_template]["section_labels"]),
+        "section_labels": dict(meta["section_labels"]),
         "highlights": highlights,
         "title": title,
         "category": category,
@@ -723,91 +800,119 @@ def _build_context_text(facts: dict, preprocess: dict | None, transcript: dict |
                         ignore_transcript: bool = False,
                         web_context_text: str = "",
                         native_video_mode: bool = False) -> str:
+    en = facts.get("report_language") == "en"
+    figure = "Figure" if en else "图"
+    unknown = "unknown" if en else "未知"
+    title = facts.get("bookmark_title") or unknown
+    source = facts.get("bookmark_source") or unknown
+    author = facts.get("bookmark_author") or unknown
+    duration = facts.get("duration_seconds")
+    tc = _format_tc(duration or 0)
     lines = [
-        "【已验证视频事实】",
-        f"- 标题：{facts.get('bookmark_title') or '未知'}",
-        f"- 来源平台：{facts.get('bookmark_source') or '未知'} | 作者：{facts.get('bookmark_author') or '未知'}",
-        f"- 时长：{facts.get('duration_seconds')} 秒（{_format_tc(facts.get('duration_seconds') or 0)}）",
+        "Verified video facts" if en else "【已验证视频事实】",
+        f"- Title: {title}" if en else f"- 标题：{title}",
+        f"- Platform: {source} | Author: {author}" if en else f"- 来源平台：{source} | 作者：{author}",
+        f"- Duration: {duration}s ({tc})" if en else f"- 时长：{duration} 秒（{tc}）",
     ]
     if facts.get("published_at"):
-        lines.append(f"- 发布时间：{facts['published_at']}")
+        lines.append(("- Published: " if en else "- 发布时间：") + str(facts["published_at"]))
     if facts.get("bookmark_url"):
-        lines.append(f"- 原视频链接：{facts['bookmark_url']}")
+        lines.append(("- Source URL: " if en else "- 原视频链接：") + str(facts["bookmark_url"]))
     if facts.get("bookmark_tags"):
-        lines.append(f"- 已有分类标签：{'、'.join(facts['bookmark_tags'])}")
+        lines.append("- Existing tags: " + ", ".join(facts["bookmark_tags"]) if en
+                     else "- 已有分类标签：" + "、".join(facts["bookmark_tags"]))
     if facts.get("width") and facts.get("height"):
-        lines.append(
-            f"- 画面：{facts['width']}x{facts['height']}（{facts.get('aspect_ratio')}）"
-            f" | 帧率：{facts.get('fps') or '未知'} | 音轨：{'有' if facts.get('has_audio') else '无'}"
-        )
+        size = f"{facts['width']}x{facts['height']}"
+        fps = facts.get("fps") or unknown
+        if en:
+            lines.append(f"- Video: {size} ({facts.get('aspect_ratio')}) | FPS: {fps} | Audio: {bool(facts.get('has_audio'))}")
+        else:
+            lines.append(f"- 画面：{size}（{facts.get('aspect_ratio')}） | 帧率：{fps} | 音轨：{'有' if facts.get('has_audio') else '无'}")
     if facts.get("pacing") and template != "interview":
         p = facts["pacing"]
         lines.append(
+            f"- Pacing: {p['shot_count']} shots, mean {p['avg_shot_seconds']}s, median {p['median_shot_seconds']}s, "
+            f"range {p['min_shot_seconds']}–{p['max_shot_seconds']}s, about {p['cuts_per_minute']} cuts/min" if en else
             f"- 剪辑节奏：共 {p['shot_count']} 个镜头，平均镜头时长 {p['avg_shot_seconds']}s"
             f"（中位 {p['median_shot_seconds']}s，最短 {p['min_shot_seconds']}s，最长 {p['max_shot_seconds']}s，"
             f"约 {p['cuts_per_minute']} 切/分钟）"
         )
     if facts.get("description_snippet"):
-        lines.append(f"\n【原视频简介 / 作品背景说明】\n{facts['description_snippet']}")
+        lines.append(("\nVideo description and background:\n" if en else "\n【原视频简介 / 作品背景说明】\n")
+                     + facts["description_snippet"])
     if facts.get("bookmark_notes"):
-        lines.append(f"\n【收藏者研究备注】\n{facts['bookmark_notes']}")
+        lines.append(("\nResearch notes:\n" if en else "\n【收藏者研究备注】\n") + facts["bookmark_notes"])
     if web_context_text:
         lines.append(f"\n{web_context_text}")
     if native_video_mode:
         lines.append(
+            "\nExamine the supplied video for continuous motion, easing, fine details and synchronization with audio. "
+            "Cite frames by Figure number and put their corresponding integer IDs in keyframe_ids." if en else
             "\n【原生音视频输入说明】已随请求提供本片的连续视频流（含原始配乐/音效音轨）。"
             "请充分观察连续时序运动、缓动品质、画面微细节变化以及音乐/音效与画面的同步耦合关系；"
             "在正文中援引具体画面证据时，请继续对应下方清单中的“图 1 / 图 2”编号并在 keyframe_ids 中填写对应整数 ID，以便阅读器排版配图。"
         )
     if preprocess and preprocess.get("shots") and template in ("auto", "visual"):
-        lines.append("\n【剪辑时间点分布（供节奏参考；写作时请转换为自然时间如 01:12，切勿引用镜头序号）】")
+        lines.append("\nEdit timings (use timestamps such as 01:12, never shot numbers):" if en else
+                     "\n【剪辑时间点分布（供节奏参考；写作时请转换为自然时间如 01:12，切勿引用镜头序号）】")
         for s in preprocess["shots"][:80]:
+            length = round(float(s["duration_seconds"]), 1)
             lines.append(
-                f"- {_format_tc(s['start_seconds'])}–{_format_tc(s['end_seconds'])}（持续 {round(float(s['duration_seconds']), 1)} 秒）"
+                f"- {_format_tc(s['start_seconds'])}–{_format_tc(s['end_seconds'])}"
+                + (f" ({length}s)" if en else f"（持续 {length} 秒）")
             )
     if selected_frames:
-        lines.append("\n【可供图文互证的抽样画面清单（正文中请用“图 1 / 图 2”引用，并在章节 keyframe_ids 中填对应整数 ID）】")
+        lines.append("\nSampled frames (cite Figure 1, Figure 2, etc. and put their integer IDs in keyframe_ids):" if en else
+                     "\n【可供图文互证的抽样画面清单（正文中请用“图 1 / 图 2”引用，并在章节 keyframe_ids 中填对应整数 ID）】")
         for fig_idx, f in enumerate(selected_frames, start=1):
             lines.append(
-                f"图 {fig_idx} · {_format_tc(f['timestamp_seconds'])} | keyframe_id={f['keyframe_id']}"
+                f"{figure} {fig_idx} · {_format_tc(f['timestamp_seconds'])} | keyframe_id={f['keyframe_id']}"
             )
     if vision_observations:
-        lines.append("\n【第一阶段视觉模型客观画面观察（JSON）】")
+        lines.append("\nVisual observations from the first stage (source material, JSON):" if en else "\n【第一阶段视觉模型客观画面观察（JSON）】")
         lines.append(json.dumps(vision_observations, ensure_ascii=False)[:60000])
     if transcript:
         status = transcript.get("status")
         if status == "completed" and transcript.get("segments"):
-            lines.append(f"\n【语音 / 歌词转录（语种={transcript.get('language') or '未知'}，模式={transcript.get('mode')}，共 {len(transcript['segments'])} 段）】")
+            lang = transcript.get("language") or unknown
+            mode, count = transcript.get("mode"), len(transcript["segments"])
+            lines.append(f"\nTranscript (language={lang}, mode={mode}, {count} segments):" if en else
+                         f"\n【语音 / 歌词转录（语种={lang}，模式={mode}，共 {count} 段）】")
             seg_lines = []
             used = 0
             for seg in transcript["segments"]:
                 entry = f"[{_format_tc(seg['start_seconds'])}–{_format_tc(seg['end_seconds'])}] {seg['text']}"
                 if used + len(entry) > TRANSCRIPT_CHAR_BUDGET:
-                    seg_lines.append("...（后续转录因长度截断）")
+                    seg_lines.append("... (transcript truncated)" if en else "...（后续转录因长度截断）")
                     break
                 seg_lines.append(entry)
                 used += len(entry)
             lines.extend(seg_lines)
         elif status == "skipped_no_audio":
-            lines.append("\n【音轨状态】无音轨（纯视觉影像，请聚焦画面构图、视觉机制与节奏控制）。")
+            lines.append("\nNo audio track. Focus on composition, visual mechanisms and rhythm." if en else
+                         "\n【音轨状态】无音轨（纯视觉影像，请聚焦画面构图、视觉机制与节奏控制）。")
         elif status == "skipped_no_speech":
-            lines.append("\n【音轨状态】有音轨但无人声旁白/歌词（可能为纯配乐，请聚焦画面与视听节奏）。")
+            lines.append("\nAudio without speech or lyrics. Focus on visual and audio rhythm." if en else
+                         "\n【音轨状态】有音轨但无人声旁白/歌词（可能为纯配乐，请聚焦画面与视听节奏）。")
     elif ignore_transcript and facts.get("transcript_status") != "skipped_by_user":
-        lines.append("\n【音轨状态】转录失败或不可用，请基于画面证据分析。")
+        lines.append("\nTranscript unavailable. Use visual evidence." if en else "\n【音轨状态】转录失败或不可用，请基于画面证据分析。")
     elif ignore_transcript:
-        lines.append("\n【音轨状态】用户已设为无旁白 / 纯视觉模式（跳过语音转录），请聚焦画面构图、文字/界面细节、剪辑节奏与视听叙事。")
+        lines.append("\nTranscription skipped. Study composition, on-screen text, editing and audiovisual narrative." if en else
+                     "\n【音轨状态】用户已设为无旁白 / 纯视觉模式（跳过语音转录），请聚焦画面构图、文字/界面细节、剪辑节奏与视听叙事。")
     if prompt_focus:
-        lines.append(f"\n【用户指定分析焦点】\n{prompt_focus}")
+        lines.append(f"\nResearch focus:\n{prompt_focus}" if en else f"\n【用户指定分析焦点】\n{prompt_focus}")
     return "\n".join(lines)
 
 
-def _encode_frames_content_blocks(frames: list[dict], *, start_index: int = 1, high_detail: bool = False) -> list[dict]:
+def _encode_frames_content_blocks(frames: list[dict], *, start_index: int = 1,
+                                  high_detail: bool = False, report_language: str = "zh") -> list[dict]:
+    figure = "Figure" if report_language == "en" else "图"
     blocks: list[dict] = []
     for fig_idx, f in enumerate(frames, start=start_index):
         b64 = base64.b64encode(f["path"].read_bytes()).decode("ascii")
         blocks.append({
             "type": "text",
-            "text": f"[图 {fig_idx} · {_format_tc(f['timestamp_seconds'])} | keyframe_id={f['keyframe_id']}]",
+            "text": f"[{figure} {fig_idx} · {_format_tc(f['timestamp_seconds'])} | keyframe_id={f['keyframe_id']}]",
         })
         img_obj: dict = {"url": f"data:image/jpeg;base64,{b64}"}
         if high_detail:
@@ -868,6 +973,7 @@ def _merge_usage(u1: dict | None, u2: dict | None) -> dict:
 
 def validate_analysis_options(*,
                               template: str = DEFAULT_TEMPLATE,
+                              report_language: str = "zh",
                               model: str | None = None,
                               vision_model: str | None = None,
                               vision_mode: str = DEFAULT_VISION_MODE,
@@ -880,6 +986,8 @@ def validate_analysis_options(*,
                               reuse_vision_cache: bool = True,
                               web_search: bool = False) -> dict:
     """Validate and normalize per-run M4 analysis parameters."""
+    if report_language not in ("zh", "en"):
+        raise ValueError("report_language 仅支持 zh 或 en。")
     if not isinstance(template, str) or template not in ALLOWED_TEMPLATES:
         raise ValueError("template 仅支持 auto、visual、tutorial 或 interview。")
     if model is not None:
@@ -916,6 +1024,7 @@ def validate_analysis_options(*,
         raise ValueError("web_search 必须是布尔值。")
     return {
         "template": template,
+        "report_language": report_language,
         "model": model,
         "vision_model": vision_model,
         "vision_mode": vision_mode,
@@ -954,6 +1063,7 @@ def run_bookmark_analysis(bookmark_id: int, store: LibraryStore, provider_store:
                           vision_model: str | None = None,
                           vision_mode: str = DEFAULT_VISION_MODE,
                           template: str = DEFAULT_TEMPLATE,
+                          report_language: str = "zh",
                           thinking_enabled: bool | None = None,
                           reasoning_effort: str | None = None,
                           temperature: float | None = None,
@@ -976,7 +1086,8 @@ def run_bookmark_analysis(bookmark_id: int, store: LibraryStore, provider_store:
                           cancel_check=None) -> dict:
     """Execute M4 analysis on persisted M2/M3 artifacts and save a new 1:N report."""
     opts = validate_analysis_options(
-        template=template, model=model, vision_model=vision_model, vision_mode=vision_mode,
+        template=template, report_language=report_language,
+        model=model, vision_model=vision_model, vision_mode=vision_mode,
         thinking_enabled=thinking_enabled, reasoning_effort=reasoning_effort,
         temperature=temperature, max_tokens=max_tokens,
         max_frames=max_frames, prompt_focus=prompt_focus,
@@ -1041,6 +1152,7 @@ def run_bookmark_analysis(bookmark_id: int, store: LibraryStore, provider_store:
     all_sampled_frames = select_keyframes_for_vlm(preprocess, store, bookmark_id, max_frames=frame_budget)
     has_text_transcript = bool(transcript and transcript.get("status") == "completed" and transcript.get("segments"))
     facts = build_video_facts(bookmark, preprocess, transcript)
+    facts["report_language"] = opts["report_language"]
     if ignore_transcript:
         facts["transcript_status"] = transcript_reason
     duration = float(facts.get("duration_seconds") or 0.0)
@@ -1150,7 +1262,7 @@ def run_bookmark_analysis(bookmark_id: int, store: LibraryStore, provider_store:
         if high_detail is not None
         else any(int(f.get("width") or 0) > 1280 for f in selected_frames)
     )
-    report_system_prompt = build_report_system_prompt(req_template)
+    report_system_prompt = build_report_system_prompt(req_template, report_language)
 
     web_context_text = ""
     web_sources: list[dict] = []
@@ -1171,6 +1283,7 @@ def run_bookmark_analysis(bookmark_id: int, store: LibraryStore, provider_store:
                 provider_store,
                 active_provider=provider,
                 active_uses_native_gemini=(use_native_video and is_gemini_provider(provider)),
+                report_language=opts["report_language"],
                 cancel_check=cancel_check,
             )
             web_context_text = web_res.get("context_text") or ""
@@ -1316,7 +1429,7 @@ def run_bookmark_analysis(bookmark_id: int, store: LibraryStore, provider_store:
             )
             user_blocks = [
                 {"type": "text", "text": context_text},
-                *_encode_frames_content_blocks(selected_frames, high_detail=use_high_detail),
+                *_encode_frames_content_blocks(selected_frames, high_detail=use_high_detail, report_language=report_language),
             ]
             resp = chat_completion(
                 provider,
@@ -1366,6 +1479,7 @@ def run_bookmark_analysis(bookmark_id: int, store: LibraryStore, provider_store:
                 observations = []
                 vision_usage_total: dict = {}
                 vision_model_used = vision_provider["model"]
+                # Internal observations are shared across report languages, including existing caches.
                 vision_sys_prompt = build_vision_system_prompt(req_template)
                 for batch_idx, batch_frames in enumerate(batches, start=1):
                     if cancel_check:
@@ -1504,7 +1618,8 @@ def run_bookmark_analysis(bookmark_id: int, store: LibraryStore, provider_store:
             raw_report,
             duration=duration,
             available_frames=all_sampled_frames,
-            fallback_title=bookmark.get("title") or "视频",
+            fallback_title=bookmark.get("title") or ("Video" if report_language == "en" else "视频"),
+            report_language=report_language,
             requested_template=req_template,
         )
         facts["sampled_frame_count"] = 0 if pipeline_mode == "text_only" else len(selected_frames)
@@ -1600,6 +1715,7 @@ class AnalyzeManager:
               vision_model: str | None = None,
               vision_mode: str = DEFAULT_VISION_MODE,
               template: str = DEFAULT_TEMPLATE,
+              report_language: str = "zh",
               thinking_enabled: bool | None = None,
               reasoning_effort: str | None = None,
               temperature: float | None = None,
@@ -1615,7 +1731,8 @@ class AnalyzeManager:
         if vision_provider_id is not None and (not isinstance(vision_provider_id, str) or not re.fullmatch(r"[a-f0-9]{16,32}", vision_provider_id)):
             raise ValueError("vision_provider_id 无效。")
         opts = validate_analysis_options(
-            template=template, model=model, vision_model=vision_model, vision_mode=vision_mode,
+            template=template, report_language=report_language,
+            model=model, vision_model=vision_model, vision_mode=vision_mode,
             thinking_enabled=thinking_enabled, reasoning_effort=reasoning_effort,
             temperature=temperature, max_tokens=max_tokens,
             max_frames=max_frames, prompt_focus=prompt_focus,
@@ -1654,6 +1771,7 @@ class AnalyzeManager:
             "provider_name": provider["name"],
             "model": effective_model,
             "template": opts["template"],
+            "report_language": opts["report_language"],
             "pipeline_mode": None,
             "report_id": None,
             "message": f"等待使用「{provider['name']} / {effective_model}」生成分析报告。",
@@ -1743,6 +1861,7 @@ class AnalyzeManager:
                 vision_model=opts["vision_model"],
                 vision_mode=opts["vision_mode"],
                 template=opts["template"],
+                report_language=opts["report_language"],
                 thinking_enabled=opts["thinking_enabled"],
                 reasoning_effort=opts["reasoning_effort"],
                 temperature=opts["temperature"],

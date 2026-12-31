@@ -1,6 +1,7 @@
 """Finder bootstrap. The signed resources are immutable, the per-user workspace is not."""
 from __future__ import annotations
 
+from collections.abc import Callable
 import os
 from pathlib import Path
 import subprocess
@@ -11,6 +12,20 @@ import threading
 from .download_files import checked_path
 
 ROOT = Path(__file__).resolve().parents[1]
+
+# AppleScript raises -128 for both the Cancel button and Escape.
+_CONFIRM_AI = """on run argv
+    set choices to {item 3 of argv, item 4 of argv}
+    try
+        display dialog (item 2 of argv) buttons choices default button 2 cancel button 1 with title (item 1 of argv)
+        return "install"
+    on error number -128
+        return "cancel"
+    end try
+end run"""
+_AI_READY = """on run argv
+    display alert (item 1 of argv) message (item 2 of argv) buttons {item 3 of argv} default button 1
+end run"""
 
 
 def is_bundle(root: Path) -> bool:
@@ -44,7 +59,7 @@ def configure(root: Path) -> Path:
     return data
 
 
-def _install_ai(state: Path) -> None:
+def _install_ai(state: Path, get_language: Callable[[], str]) -> None:
     from .launcher import _show_error_dialog
     try:
         checked_path(state / "tools/analysis/.venv")
@@ -52,13 +67,36 @@ def _install_ai(state: Path) -> None:
         log = checked_path(state / "data/setup-ai.log")
         with log.open("w", encoding="utf-8") as stream:
             subprocess.run([sys.executable, "-I", "-B", str(ROOT / "scripts/setup_local_ai.py"),
-                            "--workspace", str(state), "--backend", "macos"],
+                            "--workspace", str(state), "--backend", "macos", "--language", get_language()],
                            cwd=state, stdout=stream, stderr=subprocess.STDOUT, check=True)
     except (ValueError, OSError, subprocess.SubprocessError):
-        _show_error_dialog("本地 AI 初始化失败", "基础功能仍可用。请在数据与日志目录查看 setup-ai.log。")
+        if get_language() == "zh":
+            _show_error_dialog("本地 AI 初始化失败", "基础功能仍可用。请在数据与日志目录查看 setup-ai.log。")
+        else:
+            _show_error_dialog("Local AI setup failed",
+                               "Basic features are still available. Check setup-ai.log in the data and logs folder.")
     else:
-        subprocess.run(["/usr/bin/osascript", "-e", 'display alert "本地 AI 已就绪" message "请退出并重开帧迹。"'],
-                       check=False)
+        prompt = (("本地 AI 已就绪", "请从菜单栏退出帧迹，再重新打开。", "好") if get_language() == "zh" else
+                  ("Local AI is ready", "Quit FrameTrace from the menu bar, then reopen it.", "OK"))
+        subprocess.run(["/usr/bin/osascript", "-e", _AI_READY, "--", *prompt], check=False)
+
+
+def _confirm_ai(language: str) -> bool:
+    from .launcher import _show_error_dialog
+
+    zh = language == "zh"
+    prompt = (("本地 AI", "可选组件需要下载数 GB。安装期间请保持帧迹运行，进度见数据目录中的 setup-ai.log。",
+               "取消", "安装") if zh else
+              ("Local AI", "Optional components require several GB of downloads. Keep FrameTrace running. "
+               "Check setup-ai.log in the data folder for progress.", "Cancel", "Install"))
+    try:
+        result = subprocess.run(["/usr/bin/osascript", "-e", _CONFIRM_AI, "--", *prompt],
+                                capture_output=True, encoding="utf-8", check=True)
+    except (OSError, subprocess.SubprocessError):
+        _show_error_dialog("本地 AI" if zh else "Local AI", "无法打开安装确认对话框。" if zh else
+                           "Could not open the setup confirmation dialog.")
+        return False
+    return result.stdout.strip() == "install"
 
 
 def menu_items(tray, supervisor):
@@ -79,15 +117,15 @@ def menu_items(tray, supervisor):
         nonlocal task
         if task and task.is_alive():
             return
-        result = subprocess.run(["/usr/bin/osascript", "-e",
-            'display dialog "可选组件需要下载数 GB。安装期间请保持帧迹运行，进度见数据目录 setup-ai.log。" '
-            'buttons {"取消", "安装"} default button "安装" cancel button "取消" with title "本地 AI"'],
-            check=False)
-        if result.returncode == 0:
-            task = threading.Thread(target=_install_ai, args=(supervisor.data_dir.parent,), daemon=True)
+        if _confirm_ai(supervisor.language()):
+            task = threading.Thread(target=_install_ai, args=(supervisor.data_dir.parent, supervisor.language),
+                                    daemon=True)
             task.start()
 
-    return (tray.MenuItem("安装或修复本地 AI…", setup),)
+    def label(_item):
+        return "安装或修复本地 AI…" if supervisor.language() == "zh" else "Install or Repair Local AI…"
+
+    return (tray.MenuItem(label, setup),)
 
 
 def _self_test(data: Path) -> None:

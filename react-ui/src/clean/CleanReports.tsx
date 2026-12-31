@@ -151,7 +151,7 @@ function ReaderPrefsBar({
         <span className="clean-reader-prefs-label">{t('字号', 'Text size')}</span>
         <SegmentedStrip
           ariaLabel={t('正文字号', 'Body text size')}
-          fullWidth
+          fullWidth className="box-border"
           value={size}
           onValueChange={next => onSizeChange(next as ReaderFontSize)}
           items={[
@@ -165,7 +165,7 @@ function ReaderPrefsBar({
         <span className="clean-reader-prefs-label">{t('重点', 'Emphasis')}</span>
         <SegmentedStrip
           ariaLabel={t('重点强调颜色', 'Emphasis color')}
-          fullWidth
+          fullWidth className="box-border"
           value={emphasis}
           onValueChange={next => onEmphasisChange(next as ReaderEmphasis)}
           items={[

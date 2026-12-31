@@ -26,6 +26,13 @@ from .ai_providers import (
     is_loopback_base_url,
 )
 
+_WEB_CONTEXT_EN = (
+    "External references\n"
+    "Use these sources only for background on the work, exhibition, visual style or technique. "
+    "Verify the identity of the work before attributing facts to it. Ground at least 80% of the report "
+    "in the video's own visual and audio evidence."
+)
+
 _NOISE_TOKENS = re.compile(
     r"(?:\b4K\b|\b8K\b|\bHD\b|\b1080[pP]\b|\b60[fF][pP][sS]\b|官方MV|中文字幕|双语字幕|高清|完整版|纯享版)",
     flags=re.IGNORECASE,
@@ -136,9 +143,11 @@ def gather_web_research(
     *,
     active_provider: dict | None = None,
     active_uses_native_gemini: bool = False,
+    report_language: str = "zh",
     cancel_check=None,
 ) -> dict:
     """Fetch external background & technique context without blocking or failing main analysis."""
+    en = report_language == "en"
     queries = build_research_queries(bookmark)
     if not queries:
         return {"used": False, "engine": "", "context_text": "", "sources": [], "delegate_to_gemini_native": False}
@@ -181,10 +190,14 @@ def gather_web_research(
             merged.sort(key=lambda x: x["score"], reverse=True)
             top = merged[:5]
             lines = [
+                _WEB_CONTEXT_EN if en else
                 "【联网检索外部参考（仅作作品/展览背景核实与视觉流派/数字技法参照；报告 80% 以上篇幅必须紧扣本片自身画面与视听证据，未命中确切同名作品时切勿张冠李戴）】"
             ]
             for idx, item in enumerate(top, start=1):
-                lines.append(f"{idx}. 《{item['title']}》（{item['url']}）：{item['summary']}")
+                lines.append(
+                    f"{idx}. {item['title']} ({item['url']}) — {item['summary']}" if en else
+                    f"{idx}. 《{item['title']}》（{item['url']}）：{item['summary']}"
+                )
             return {
                 "used": True,
                 "engine": "deepseek_search",
@@ -208,19 +221,35 @@ def gather_web_research(
     if gem_provider is not None:
         if cancel_check and cancel_check():
             raise ProviderCallError("深度分析任务已取消。", "cancelled")
-        brief_prompt = (
-            f"请检索以下影像作品或相关数字艺术流派/技术背景，用不超过 600 字客观提炼："
-            f"（1）若能检索到该具体作品/展览/MV/访谈对象的确切公开信息，简述其创作背景、装置/技术方案或核心议题；"
-            f"（2）若无同名作品公开资料，则说明未检索到同名条目，并仅针对其涉及的视觉风格流派或软件技术提供简要行业背景。\n"
-            f"标题：{bookmark.get('title') or ''}\n"
-            f"作者：{bookmark.get('author') or ''}\n"
-            f"原简介：{bookmark.get('description_snippet') or ''}\n"
-            f"备注：{bookmark.get('notes') or ''}"
-        )
+        if en:
+            brief_system = (
+                "Research film and digital art. Write a factual brief in English based only on verified search results. "
+                "Preserve original names, titles and direct quotations. Never invent details."
+            )
+            brief_prompt = (
+                "Research the work or subject below. In at most 200 English words, summarize the creative background, "
+                "technical setup or central theme of the exact work, exhibition, music video or interview subject. "
+                "If you cannot verify a match, say so and give only general context on the visual style or software technique.\n"
+                f"Title: {bookmark.get('title') or ''}\n"
+                f"Author: {bookmark.get('author') or ''}\n"
+                f"Original description: {bookmark.get('description_snippet') or ''}\n"
+                f"Notes: {bookmark.get('notes') or ''}"
+            )
+        else:
+            brief_system = "你是严谨的影像与数字艺术资料检索员，只陈述检索到的客观事实与技术脉络，绝不编造。"
+            brief_prompt = (
+                f"请检索以下影像作品或相关数字艺术流派/技术背景，用不超过 600 字客观提炼："
+                f"（1）若能检索到该具体作品/展览/MV/访谈对象的确切公开信息，简述其创作背景、装置/技术方案或核心议题；"
+                f"（2）若无同名作品公开资料，则说明未检索到同名条目，并仅针对其涉及的视觉风格流派或软件技术提供简要行业背景。\n"
+                f"标题：{bookmark.get('title') or ''}\n"
+                f"作者：{bookmark.get('author') or ''}\n"
+                f"原简介：{bookmark.get('description_snippet') or ''}\n"
+                f"备注：{bookmark.get('notes') or ''}"
+            )
         try:
             res = gemini_native_completion(
                 gem_provider,
-                system_prompt="你是严谨的影像与数字艺术资料检索员，只陈述检索到的客观事实与技术脉络，绝不编造。",
+                system_prompt=brief_system,
                 user_text=brief_prompt,
                 json_mode=False,
                 reasoning_effort="off",
@@ -233,14 +262,14 @@ def gather_web_research(
             brief = (res.get("content") or "").strip()[:1800]
             sources = res.get("web_sources") or []
             if brief:
-                block = (
-                    "【联网检索外部参考（仅作作品/展览背景核实与视觉流派/数字技法参照；报告 80% 以上篇幅必须紧扣本片自身画面与视听证据，切勿喧宾夺主）】\n"
-                    + brief
+                heading = (
+                    _WEB_CONTEXT_EN if en else
+                    "【联网检索外部参考（仅作作品/展览背景核实与视觉流派/数字技法参照；报告 80% 以上篇幅必须紧扣本片自身画面与视听证据，切勿喧宾夺主）】"
                 )
                 return {
                     "used": True,
                     "engine": "gemini_google_search",
-                    "context_text": block,
+                    "context_text": f"{heading}\n{brief}",
                     "sources": sources,
                     "delegate_to_gemini_native": False,
                 }

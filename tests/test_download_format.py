@@ -87,6 +87,7 @@ class FormatTests(unittest.TestCase):
             return proc
 
         with patch.object(d, "find_ffmpeg", return_value=fake), patch.object(self.manager, "_attempt", self.attempt), \
+                patch.object(d, "_probe_av", return_value=True), \
                 patch.object(fmt, "inspect_tracks", return_value=tracks), patch.object(subprocess, "Popen", converter):
             task = self.manager.start(video()["url"])
             self.assertTrue(started.wait(4))

@@ -137,7 +137,7 @@ def check_components(root, home, version):
     from threading import Thread
     from unittest.mock import patch
 
-    from frametrace import __version__, downloads, updates
+    from frametrace import __version__, downloads, mac_app, updates
     from frametrace.download_format import editing_copy, inspect_tracks
     from frametrace.tools import ToolError, find_yt_dlp
 
@@ -146,6 +146,9 @@ def check_components(root, home, version):
         raise RuntimeError("Unexpected build version or non-bundled media tools")
     print(subprocess.check_output([ff, "-version"], text=True).splitlines()[0], flush=True)
     check_runtime(root)
+    # Compile the shipped AppleScript without displaying dialogs on CI.
+    for name, script in (("confirm", mac_app._CONFIRM_AI), ("ready", mac_app._AI_READY)):
+        run("/usr/bin/osacompile", "-o", home / f"{name}.scpt", "-e", script)
     work = home / "media-check"
     work.mkdir()
     major, minor, patchlevel = updates.version_tuple(version)
@@ -291,6 +294,12 @@ def check(app, home, version):
             raise RuntimeError("Unexpected frontend or version")
         if (state / "tools/analysis/.venv").exists() or (root / "data").exists():
             raise RuntimeError("Unexpected AI install or data in app")
+        for language in ("zh", "en"):
+            conn.request("PATCH", "/api/settings", body=json.dumps({"language": language}),
+                         headers={"Content-Type": "application/json"})
+            saved = json.loads(conn.getresponse().read())
+            if saved["settings"].get("language") != language:
+                raise RuntimeError("Application language change failed")
         conn.request("POST", "/api/system/shutdown", body=b"{}", headers={
             "Content-Type": "application/json", "X-FrameTrace-Stop-Token": instance["stop_token"]})
         res = conn.getresponse()
@@ -308,7 +317,7 @@ def check(app, home, version):
 
 def verify(image, version):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from scripts.build_macos import disk_operation
+    from scripts.build_macos import INSTALL_GUIDE, INSTALL_TEXT, disk_operation
 
     if sys.platform != "darwin":
         raise RuntimeError("macOS required")
@@ -322,6 +331,8 @@ def verify(image, version):
         try:
             if os.readlink(mount / "Applications") != "/Applications":
                 raise RuntimeError("Applications link missing")
+            if (mount / INSTALL_GUIDE).read_text(encoding="utf-8") != INSTALL_TEXT:
+                raise RuntimeError("Incorrect bilingual install and removal instructions")
             run("/usr/bin/ditto", mount / "FrameTrace.app", app)
         finally:
             disk_operation("detach", mount)

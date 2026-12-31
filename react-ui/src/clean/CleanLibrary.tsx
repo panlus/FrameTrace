@@ -158,7 +158,16 @@ export function CleanLibrary({ ref, refresh, active, reduced, systemReduced, ite
     finally { lock.current = false; setBusy(false); }
   }
   const locks = useRef(new Set<number>());
-  const [cardErrors, setCardErrors] = useState<Record<number, UiMessage>>({});
+  const [cardErrors, setCardErrors] = useState<Record<number, {
+    message: UiMessage; youtubeCheck?: Pick<Bookmark, 'verified' | 'metadata_resolved_at'>;
+  } | undefined>>({});
+  function cardError(item: Bookmark) {
+    const error = cardErrors[item.id];
+    // Discover can resolve the same bookmark while Library stays mounted.
+    const before = error?.youtubeCheck;
+    if (before && item.verified && (!before.verified || before.metadata_resolved_at !== item.metadata_resolved_at)) return;
+    return error?.message;
+  }
   const busy = dialogBusy || Boolean(dialog?.kind === 'edit' && pendingIds.includes(dialog.item.id));
   const tags = useMemo(() => {
     const usedTags = new Set(items.flatMap(item => item.tags));
@@ -168,7 +177,7 @@ export function CleanLibrary({ ref, refresh, active, reduced, systemReduced, ite
     if (locks.current.has(id)) return;
     locks.current.add(id);
     setPendingIds([...locks.current]);
-    setCardErrors(current => ({ ...current, [id]: '' }));
+    setCardErrors(current => ({ ...current, [id]: undefined }));
     try {
       const response = await action();
       const { item } = response;
@@ -177,10 +186,12 @@ export function CleanLibrary({ ref, refresh, active, reduced, systemReduced, ite
       if (announceSuccess) notify(msg('已保存。', 'Saved.'), 'success');
     } catch (reason) {
       const message = uiError(reason);
-      setCardErrors(current => ({ ...current, [id]: message }));
       const failed = items.find(item => item.id === id);
+      const saved = reason instanceof ApiError && reason.code === 'youtube_bot_check' ? reason.item ?? failed : undefined;
+      const youtubeCheck = saved && { verified: saved.verified, metadata_resolved_at: saved.metadata_resolved_at };
+      setCardErrors(current => ({ ...current, [id]: { message, youtubeCheck } }));
       if (failed && retryResolve && reason instanceof ApiError
-          && !['images_only', 'text_only', 'quoted_video', 'deleted', 'invalid_media_index'].includes(reason.code)) {
+          && !['images_only', 'text_only', 'quoted_video', 'deleted', 'invalid_media_index', 'youtube_bot_check'].includes(reason.code)) {
         actions.platformHelp?.({ source: failed.source, url: failed.url, code: reason.code, operation: '解析', retry: retryResolve });
       }
       notify(message, 'error');
@@ -194,13 +205,24 @@ export function CleanLibrary({ ref, refresh, active, reduced, systemReduced, ite
     const inEditor = editing?.id === item.id;
     if (locks.current.has(item.id)) return;
     if (inEditor) setEditResolve('pending');
-    void updateItem(item.id, () => api.resolveBookmark(item.id), updated => {
-      if (inEditor && editor.current === editing) {
+    function refreshEditor(updated: Bookmark, complete: boolean) {
+      if (editing?.id === item.id && editor.current === editing) {
         setDraft(current => refreshDraftTitle(current, editing.title, updated.title));
         setDialog({ kind: 'edit', item: updated });
-        setEditResolve('done');
+        setEditResolve(complete ? 'done' : 'idle');
       }
-    }, !inEditor, () => resolve(item)).finally(() => {
+    }
+    void updateItem(item.id, async () => {
+      try { return await api.resolveBookmark(item.id); }
+      catch (reason) {
+        // YouTube can return a saved public preview without verifying the video.
+        if (reason instanceof ApiError && reason.code === 'youtube_bot_check' && reason.item?.id === item.id) {
+          replaceItem(reason.item);
+          refreshEditor(reason.item, false);
+        }
+        throw reason;
+      }
+    }, updated => refreshEditor(updated, true), !inEditor, () => resolve(item)).finally(() => {
       if (inEditor && editor.current === editing) setEditResolve(current => current === 'pending' ? 'idle' : current);
     });
   }
@@ -219,7 +241,7 @@ export function CleanLibrary({ ref, refresh, active, reduced, systemReduced, ite
   }, [items, filters, sort]);
   const cells = useMemo(() => matching.map(item => ({
     id: item.id, highlighted: highlightedId === item.id,
-    content: <CleanCard library item={item} folders={folders} actions={actions} busy={pendingIds.includes(item.id)} task={taskForUrl(tasks, item.url)} cardError={cardErrors[item.id]}
+    content: <CleanCard library item={item} folders={folders} actions={actions} busy={pendingIds.includes(item.id)} task={taskForUrl(tasks, item.url)} cardError={cardError(item)}
       onOpenReport={onOpenReport}
       onEdit={() => open({ kind: 'edit', item })} onResolve={() => resolve(item)}
       onDelete={() => void updateItem(item.id, () => api.removal(item.id), (fresh, { usage }) => open({ kind: 'delete', item: fresh, usage, removeFile: false }), false)}
@@ -251,6 +273,7 @@ export function CleanLibrary({ ref, refresh, active, reduced, systemReduced, ite
     filter({ source: 'all', tag: '', query: '', folder: extraFilters ? filters.folder : 'all' });
   }
   const count = cells.length;
+  const activeDialogError = dialogError || (dialog?.kind === 'edit' && cardError(dialog.item));
   return <section className="clean-page" aria-label={t("资料库", 'Library')}>
     <header className="clean-page-head"><div className="clean-heading"><h1>{t("资料库", 'Library')}</h1></div></header>
     {SHOW_DRAG_TUNING && <LibraryDragPanel tuning={tuning} reduced={limitMotion}
@@ -332,7 +355,7 @@ export function CleanLibrary({ ref, refresh, active, reduced, systemReduced, ite
         cells={gallery} />
     </section>
     <AnimatePresence initial={false}>{dialog && <CleanDialog title={dialog.kind === 'edit' ? t('编辑资料', 'Edit details') : dialog.kind === 'folder' ? (dialog.folder ? t('编辑收藏夹', 'Edit folder') : t('新建收藏夹', 'New folder')) : t('确认移除', 'Confirm removal')} compact={dialog.kind === 'folder' || dialog.kind === 'delete' || dialog.kind === 'delete-folder'} busy={busy} onClose={() => setDialog(null)}>
-      {(dialogError || (dialog.kind === 'edit' && cardErrors[dialog.item.id])) && <p role="alert">{localizedMessage(dialogError || (dialog.kind === 'edit' ? cardErrors[dialog.item.id] : ''))}</p>}
+      {activeDialogError && <p role="alert">{localizedMessage(activeDialogError)}</p>}
       {dialog.kind === 'edit' && <form className="grid gap-4" onSubmit={event => { event.preventDefault(); void updateItem(dialog.item.id, () => api.updateBookmark(dialog.item.id, { ...draft, title: draft.title.trim(), tags: normalizedTags(draft.tags) }), () => setDialog(null)); }}>
         <label className="clean-field">{t("标题", 'Title')}<input className="clean-editor-input" value={draft.title} required maxLength={500} disabled={busy} onChange={event => setDraft(current => ({ ...current, title: event.target.value }))} /></label>
         <div className="flex flex-wrap items-center gap-2">

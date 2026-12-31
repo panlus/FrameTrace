@@ -134,6 +134,7 @@ class PipelineManager:
               vision_model: str | None = None,
               vision_mode: str = DEFAULT_VISION_MODE,
               template: str = DEFAULT_TEMPLATE,
+              report_language: str = "zh",
               thinking_enabled: bool | None = None,
               reasoning_effort: str | None = None,
               temperature: float | None = None,
@@ -179,7 +180,8 @@ class PipelineManager:
             raise ValueError("transcribe_model 不受支持。")
         tr_lang = _validate_language(transcribe_language)
         opts = validate_analysis_options(
-            template=template, model=model, vision_model=vision_model, vision_mode=vision_mode,
+            template=template, report_language=report_language,
+            model=model, vision_model=vision_model, vision_mode=vision_mode,
             thinking_enabled=thinking_enabled, reasoning_effort=reasoning_effort,
             temperature=temperature, max_tokens=max_tokens,
             max_frames=max_frames, prompt_focus=prompt_focus,
@@ -245,6 +247,7 @@ class PipelineManager:
             "provider_name": provider["name"],
             "model": effective_model,
             "template": opts["template"],
+            "report_language": opts["report_language"],
             "detector": detector,
             "transcribe_mode": transcribe_mode,
             "transcribe_language": tr_lang or "",
@@ -823,6 +826,7 @@ class PipelineManager:
                 vision_model=opts["vision_model"],
                 vision_mode=opts["vision_mode"],
                 template=opts["template"],
+                report_language=opts["report_language"],
                 thinking_enabled=opts["thinking_enabled"],
                 reasoning_effort=opts["reasoning_effort"],
                 temperature=opts["temperature"],

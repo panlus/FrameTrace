@@ -31,7 +31,7 @@ export function needsDouyinGuide(code?: string) {
 export function DownloadGuide({ task, actions, disabled }: {
   task?: DownloadTask | null; actions: Pick<CardActions, 'platformHelp' | 'retryDownload'>; disabled?: boolean;
 }) {
-  if (!task || !['failed', 'error'].includes(task.status) || !actions.platformHelp) return null;
+  if (!task || task.error_code === 'youtube_bot_check' || !['failed', 'error'].includes(task.status) || !actions.platformHelp) return null;
   const source = guideSource(task.url);
   if (!source) return null;
   return <Button type="button" variant={needsDouyinGuide(task.error_code) ? 'default' : 'outline'} size="sm" className="justify-self-start text-xs" disabled={disabled}
@@ -68,9 +68,9 @@ export function progressPresentation(task: DownloadTask) {
   return { label: t('正在处理…', 'Working…'), value: null };
 }
 
-export function CleanCard({ item, folders, task, actions, busy, cardError, onSave, onEdit, onDelete, onResolve, onFolder, onTag, onOpenReport, library = false, shortNote = false, downloadAllowed }: {
+export function CleanCard({ item, folders, task, actions, busy, cardError, onSave, onEdit, onDelete, onResolve, onFolder, onTag, onOpenReport, library = false, shortNote = false, downloadAllowed, youtubeBotCheck = false }: {
   item: VideoItem; folders: Folder[]; task?: DownloadTask; actions: CardActions; busy?: boolean;
-  library?: boolean; shortNote?: boolean; downloadAllowed?: boolean; cardError?: UiMessage;
+  library?: boolean; shortNote?: boolean; downloadAllowed?: boolean; youtubeBotCheck?: boolean; cardError?: UiMessage;
   onSave?: () => void; onEdit?: () => void; onDelete?: () => void; onResolve?: () => void;
   onFolder?: (id: number | null) => void; onTag?: (tag: string) => void; onOpenReport?: (reportId: string) => void;
 }) {
@@ -90,7 +90,12 @@ export function CleanCard({ item, folders, task, actions, busy, cardError, onSav
   const image = useRef<HTMLImageElement>(null);
   const sourceLabel = providers.find(provider => provider.value === item.source)?.label ?? item.source;
   const displayTitle = videoTitle(item);
-  const canDownload = !shortNote && !(item.source === 'xiaohongshu' && isNoteShort(item.url))
+  const youtubePending = item.source === 'youtube' && (!item.verified || youtubeBotCheck);
+  const previewLabel = youtubePending
+    ? item.metadata_status === 'partial' || item.author || item.thumbnail_url
+      ? t('信息不完整', 'Incomplete details') : t('待核实', 'Unverified')
+    : null;
+  const canDownload = !youtubeBotCheck && !shortNote && !(item.source === 'xiaohongshu' && isNoteShort(item.url))
     && (downloadAllowed ?? actions.downloadSources?.includes(item.source) ?? true);
   const supportsBrowserLogin = canDownload && actions.browserDownloads !== false && (item.source === 'bilibili' || item.source === 'vimeo');
   const [cookies, setCookies] = useState('none'); const [authOpen, setAuthOpen] = useState(false);
@@ -109,7 +114,7 @@ export function CleanCard({ item, folders, task, actions, busy, cardError, onSav
   if (library) {
     const currentTask = task ?? item.download;
     const inProgress = currentTask?.status === 'queued' || currentTask?.status === 'running' || currentTask?.status === 'cancelling';
-    const downloadLabel = !inProgress ? t('下载', 'Download')
+    const downloadLabel = !inProgress ? (youtubePending ? t('尝试下载', 'Try download') : t('下载', 'Download'))
       : currentTask.status === 'queued' ? t('排队中', 'Queued')
       : currentTask.status === 'cancelling' ? t('取消中…', 'Cancelling…')
       : currentTask.phase === 'downloading' ? t('下载中', 'Downloading') : t('处理中', 'Processing');
@@ -144,7 +149,7 @@ export function CleanCard({ item, folders, task, actions, busy, cardError, onSav
         <h3 className="m-0 line-clamp-2 text-base font-semibold leading-snug" title={displayTitle}>{url ? <a className="clean-source-title" data-ft-original href={url} target="_blank" rel="noopener noreferrer">{displayTitle}</a> : displayTitle}</h3>
         <div className="flex min-w-0 items-center justify-between gap-2 text-xs text-muted-foreground">
           <span className="clean-selectable min-w-0 truncate" title={item.author || undefined}>{item.author || t('作者待解析', 'Unknown author')}</span>
-          {(!item.verified || busy) && <span className="flex shrink-0 items-center gap-1"><span role="status">{busy ? t('更新中…', 'Updating…') : t('未验证', 'Unverified')}</span>{onResolve && <Button size="icon-xs" type="button" variant="ghost" className="clean-hit-expand rounded-md" disabled={busy} onClick={onResolve} aria-label={t("重新补全元数据", 'Refresh metadata')} title={t("重新补全元数据（不下载视频）", 'Refresh metadata without downloading')}><RefreshCw size={13} /></Button>}</span>}
+          {(!item.verified || busy) && <span className="flex shrink-0 items-center gap-1"><span role="status">{busy ? t('更新中…', 'Updating…') : previewLabel ?? t('未验证', 'Unverified')}</span>{onResolve && <Button size="icon-xs" type="button" variant="ghost" className="clean-hit-expand rounded-md" disabled={busy} onClick={onResolve} aria-label={t("重新补全元数据", 'Refresh metadata')} title={t("重新补全元数据（不下载视频）", 'Refresh metadata without downloading')}><RefreshCw size={13} /></Button>}</span>}
         </div>
         <div className="flex flex-wrap gap-x-2 text-xs text-muted-foreground">{savedAt && <time dateTime={savedAt} title={savedAt}>{savedAt.slice(0, 10)}</time>}{publishedDay && <span>{t("视频发布", 'Published')} <time dateTime={publication!}>{publishedDay}</time></span>}</div>
       </CardHeader>
@@ -217,7 +222,7 @@ export function CleanCard({ item, folders, task, actions, busy, cardError, onSav
       {(!primary || failed) && <p className="col-start-1 row-start-1 m-0 place-self-center text-xs text-muted-foreground">{t("暂无缩略图", 'No thumbnail')}</p>}
       </div>
       {failed && <Button size="sm" type="button" variant="outline" className="rounded-lg" onClick={retryCover}>{t("重试缩略图", 'Retry thumbnail')}</Button>}
-      <div className="flex flex-wrap items-center gap-1"><Badge variant="secondary">{sourceLabel}</Badge><Badge variant="outline">{item.verified ? t('已解析', 'Resolved') : t('未验证链接', 'Unverified link')}</Badge>{completed && !running && <Badge variant="secondary">{t("已下载", 'Downloaded')}</Badge>}</div>
+      <div className="flex flex-wrap items-center gap-1"><Badge variant="secondary">{sourceLabel}</Badge><Badge variant="outline">{previewLabel ?? (item.verified ? t('已解析', 'Resolved') : t('未验证链接', 'Unverified link'))}</Badge>{completed && !running && <Badge variant="secondary">{t("已下载", 'Downloaded')}</Badge>}</div>
       <h3 className="m-0 line-clamp-2 text-base font-semibold leading-snug" title={displayTitle}>{displayTitle}</h3><p className="m-0 line-clamp-1 text-xs text-muted-foreground tabular-nums">{item.author || t('作者待解析', 'Unknown author')} {item.duration ? `· ${durationLabel(item.duration) ?? `${item.duration}s`}` : ''}</p>
     </CardHeader>
     <CardContent className="grid min-w-0 gap-2 px-4">

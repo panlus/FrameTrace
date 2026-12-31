@@ -117,7 +117,8 @@ class DownloadTaskTests(unittest.TestCase):
                 return self.returncode
 
 
-        with patch("frametrace.downloads.subprocess.Popen", side_effect=FakeProcess):
+        with (patch("frametrace.downloads.subprocess.Popen", side_effect=FakeProcess),
+              patch("frametrace.downloads._probe_av", return_value=True)):
             task = self.manager.start(video()["url"])
             try:
                 self.assertTrue(entered.wait(3))

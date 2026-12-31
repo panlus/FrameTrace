@@ -942,7 +942,8 @@ class LibraryStore:
         with self._connect() as db:
             return self._item(db.execute(f"SELECT * FROM {table} WHERE id=?", (item_id,)).fetchone())
 
-    def save(self, data: dict, *, confirmed_metadata: dict | None = None) -> tuple[dict, bool]:
+    def save(self, data: dict, *, confirmed_metadata: dict | None = None,
+             youtube_preview: dict | None = None) -> tuple[dict, bool]:
         if not isinstance(data, dict):
             raise ValueError("收藏内容必须是 JSON 对象。")
         parsed = parse_video_url(data.get("url", ""))
@@ -976,7 +977,9 @@ class LibraryStore:
                 db.execute("DELETE FROM removed_bookmarks WHERE bookmark_id=?", (row["id"],))
             if confirmed_metadata is not None:
                 self._apply_metadata(db, row, confirmed_metadata, new=cursor.rowcount > 0)
-            if restored or confirmed_metadata is not None:
+            elif youtube_preview is not None and not cursor.rowcount:
+                self._fill_youtube_preview(db, row, youtube_preview)
+            if restored or confirmed_metadata is not None or youtube_preview is not None:
                 row = db.execute("SELECT * FROM bookmarks WHERE id=?", (row["id"],)).fetchone()
             item = self._item(row)
             self._register_tags(db, item["tags"])
@@ -1017,14 +1020,38 @@ class LibraryStore:
         db.execute("UPDATE bookmarks SET " + ",".join(key + "=?" for key in values) + " WHERE id=?",
                    [*values.values(), row["id"]])
 
-    def enrich(self, item_id: int, metadata: dict) -> dict | None:
+    @staticmethod
+    def _fill_youtube_preview(db, row, preview: dict):
+        """Only fill gaps on the current row, including after an edit during resolution."""
+        parsed = parse_video_url(row["url"])
+        if (parsed["source"] != "youtube" or preview.get("url") != parsed["url"]
+                or preview.get("verified") is not False or preview.get("metadata_status") != "partial"):
+            raise ValueError("预览信息与收藏链接不匹配。")
+        if row["verified"]:
+            return
+        values = {}
+        if row["title"] in ("", parsed["title"], row["url"]) and preview.get("title"):
+            values["title"] = _text(preview["title"], 500, "标题")
+        if not row["author"] and preview.get("author"):
+            values["author"] = _text(preview["author"], 300, "作者")
+        thumbnail = safe_thumbnail(preview.get("thumbnail_url"))
+        if not row["thumbnail_url"] and thumbnail:
+            values["thumbnail_url"] = thumbnail
+        if values:
+            db.execute("UPDATE bookmarks SET " + ",".join(key + "=?" for key in values) + " WHERE id=?",
+                       [*values.values(), row["id"]])
+
+    def enrich(self, item_id: int, metadata: dict, *, youtube_preview: bool = False) -> dict | None:
         item_id = self._id(item_id, "收藏")
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT * FROM active_bookmarks WHERE id=?", (item_id,)).fetchone()
             if row is None:
                 return None
-            self._apply_metadata(db, row, metadata)
+            if youtube_preview:
+                self._fill_youtube_preview(db, row, metadata)
+            else:
+                self._apply_metadata(db, row, metadata)
             return self._item(db.execute("SELECT * FROM active_bookmarks WHERE id=?", (item_id,)).fetchone())
 
     def update(self, item_id: int, data: dict) -> dict | None:

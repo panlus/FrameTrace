@@ -64,24 +64,39 @@ fi
 
 chmod +x "$SCRIPT_DIR/FrameTrace.command" "$SCRIPT_DIR/setup-macos.command" 2>/dev/null || true
 
-echo ""
-read -r -p "[3/4] 是否安装或修复镜头切分、Whisper 转录与人声分离（依赖和首次使用的模型可能需数 GB，Apple Silicon 需兼容的 PyTorch）？[y/N] " REPLY_AI
-if [[ "$REPLY_AI" =~ ^[Yy]$ ]]; then
-    "$PYTHON_BIN" -B "$SCRIPT_DIR/scripts/setup_local_ai.py"
+UI_LANGUAGE="$("$PYTHON_BIN" -B -c 'from pathlib import Path; from frametrace.settings import desktop_language; print(desktop_language(Path.cwd() / "data"))')"
+if [[ "$UI_LANGUAGE" == "en" ]]; then
+    AI_PROMPT="[3/4] Install or repair shot detection, Whisper transcription and vocal separation? Dependencies and models may require several GB. Apple Silicon requires compatible PyTorch. [y/N] "
+    AI_SKIPPED="Skipped local AI setup."
+    DY_PROMPT="[4/4] Set up optional Douyin support (requires Python 3.12 or 3.13)? [y/N] "
+    DY_VERSION="Douyin support requires Python 3.12 or 3.13. Run brew install python@3.12 and try again."
+    DY_SKIPPED="Skipped Douyin setup."
 else
-    echo "已跳过本地 AI 环境初始化。"
+    AI_PROMPT="[3/4] 是否安装或修复镜头切分、Whisper 转录与人声分离（依赖和首次使用的模型可能需数 GB，Apple Silicon 需兼容的 PyTorch）？[y/N] "
+    AI_SKIPPED="已跳过本地 AI 环境初始化。"
+    DY_PROMPT="[4/4] 是否初始化可选抖音视频解析环境（需 Python 3.12/3.13）？[y/N] "
+    DY_VERSION="提示：抖音解析组件当前要求 Python 3.12 或 3.13，请通过 brew install python@3.12 安装后重跑。"
+    DY_SKIPPED="已跳过可选抖音解析环境初始化。"
 fi
 
 echo ""
-read -r -p "[4/4] 是否初始化可选抖音视频解析环境（需 Python 3.12/3.13）？[y/N] " REPLY_DY
+read -r -p "$AI_PROMPT" REPLY_AI
+if [[ "$REPLY_AI" =~ ^[Yy]$ ]]; then
+    "$PYTHON_BIN" -B "$SCRIPT_DIR/scripts/setup_local_ai.py" --language "$UI_LANGUAGE"
+else
+    echo "$AI_SKIPPED"
+fi
+
+echo ""
+read -r -p "$DY_PROMPT" REPLY_DY
 if [[ "$REPLY_DY" =~ ^[Yy]$ ]]; then
     if "$PYTHON_BIN" -c "import sys; raise SystemExit(0 if (3, 12) <= sys.version_info < (3, 14) else 1)" >/dev/null 2>&1; then
-        "$PYTHON_BIN" -B "$SCRIPT_DIR/scripts/setup_local_ai.py" --douyin-only
+        "$PYTHON_BIN" -B "$SCRIPT_DIR/scripts/setup_local_ai.py" --douyin-only --language "$UI_LANGUAGE"
     else
-        echo "提示：抖音解析组件当前要求 Python 3.12 或 3.13，请通过 brew install python@3.12 安装后重跑。"
+        echo "$DY_VERSION"
     fi
 else
-    echo "已跳过可选抖音解析环境初始化。"
+    echo "$DY_SKIPPED"
 fi
 
 echo ""

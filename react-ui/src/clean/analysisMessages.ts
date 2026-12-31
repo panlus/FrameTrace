@@ -76,10 +76,64 @@ function translateProgress(text: string): string | undefined {
   if (/^检测到 \.venv (?:来自其他设备|虚拟环境软链接已失效)/.test(text)) return 'The local Python environment is invalid. Rebuild it on this device.';
 }
 
+// setup_local_ai.py selects a language at launch. A running installer can outlive a UI switch.
+const setupSteps = [
+  ['创建本地 AI 镜头切分与语音转录虚拟环境 (tools/analysis/.venv)', 'Create the local AI environment (tools/analysis/.venv)'],
+  ['升级虚拟环境 pip', 'Update pip in the virtual environment'],
+  ['安装 PyTorch CUDA 12.8 GPU 加速运行时', 'Install PyTorch with CUDA 12.8 GPU support'],
+  ['安装 PyTorch 轻量 CPU 运行时', 'Install the CPU-only PyTorch runtime'],
+  ['安装 PyTorch 运行时', 'Install PyTorch'],
+  ['安装镜头切分与 Whisper 语音/人声分离组件', 'Install shot detection, Whisper transcription and vocal separation'],
+  ['修复人声分离的 audioread 音频读取组件', 'Repair audioread for vocal separation'],
+  ['创建可选抖音解析虚拟环境 (tools/douyin-api/.venv)', 'Create the optional Douyin environment (tools/douyin-api/.venv)'],
+  ['安装抖音解析组件依赖', 'Install Douyin dependencies'],
+];
+const stepPattern = /^步骤 (\d+\/\d+)：(.+?)( \.\.\.)?$/;
+
+// Only translate the installer's own recovery instructions. Leave raw tool output and paths intact.
+const setupHints = [
+  ['请检查网络连接后从菜单栏重新安装本地 AI。', 'Check your network connection and reinstall local AI from the menu bar.'],
+  ['请从菜单栏重新安装本地 AI。', 'Reinstall local AI from the menu bar.'],
+  ['请重新运行 setup-local-ai.cmd 补装。', 'Run setup-local-ai.cmd again to repair the installation.'],
+  ['请重新运行 ./setup-macos.command（本地 AI 选 y） 补装。', 'Run ./setup-macos.command (choose y for local AI) again to repair the installation.'],
+  ...['setup-local-ai.cmd', 'setup-local-ai.cmd --douyin-only', './setup-macos.command'].map(cmd => [
+    '请检查网络连接后，在安装目录运行 ' + cmd + ' 补装。',
+    'Check your network connection and run ' + cmd + ' in the installation directory.',
+  ]),
+  ...['setup-local-ai.cmd --douyin-only', './setup-macos.command'].map(cmd => [
+    '抖音组件自检未通过，请重新运行 ' + cmd + ' 补装。',
+    'Douyin check failed. Run ' + cmd + ' again to repair the installation.',
+  ]),
+];
+
+function setupFailure(message: string, language: 'en' | 'zh'): string | undefined {
+  const failed = message.match(/^初始化未完成（退出码 (-?\d+)）：(.+)$/);
+  if (!failed) return;
+  const [, code, detail] = failed;
+  const en = language === 'en';
+  const summary = en ? 'Local AI setup failed (exit code ' + code + ')' : '初始化未完成（退出码 ' + code + '）';
+  if (detail === '退出码 ' + code) return summary;
+  const hint = setupHints.find(([zh, english]) => (en ? zh : english) === detail);
+  return summary + (en ? ': ' : '：') + (hint?.[en ? 1 : 0] ?? detail);
+}
+
+export function chineseSetupMessage(message: string): string {
+  const step = message.match(stepPattern);
+  if (!step) return setupFailure(message, 'zh') ?? message;
+  const title = setupSteps.find(([, en]) => en === step[2])?.[0];
+  return title ? '步骤 ' + step[1] + '：' + title + (step[3] ?? '') : message;
+}
+
 export function englishAnalysisMessage(message: string): string | undefined {
   if (!/[\u4e00-\u9fff]/.test(message)) return;
-  const step = message.match(/^步骤 (\d+\/\d+)：(.+)$/);
-  if (!step) return translateProgress(message);
-  const body = translateProgress(step[2]);
-  if (body) return 'Step ' + step[1] + ' · ' + body;
+  const step = message.match(stepPattern);
+  if (step) {
+    const title = setupSteps.find(([zh]) => zh === step[2])?.[1] ?? translateProgress(step[2]) ?? step[2];
+    return 'Step ' + step[1] + ' · ' + title + (step[3] ?? '');
+  }
+  const failed = setupFailure(message, 'en');
+  if (failed) return failed;
+  const launch = message.match(/^初始化启动失败：(.+)$/);
+  if (launch) return 'Could not start local AI setup: ' + launch[1];
+  return translateProgress(message);
 }

@@ -96,12 +96,18 @@ def content_disposition_attachment(filename: str, fallback_ascii: str) -> str:
     return f'attachment; filename="{safe_ascii}"; filename*=UTF-8\'\'{encoded}'
 
 
-def template_label(template: object) -> str:
+def _english_report(report: dict) -> bool:
+    """Exports use the language saved at generation time. Older reports were Chinese."""
+    facts = report.get("facts")
+    return isinstance(facts, dict) and facts.get("report_language") == "en"
+
+
+def template_label(template: object, *, en: bool = False) -> str:
     return {
-        "tutorial": "技术管线",
-        "interview": "访谈观点",
-        "visual": "视觉影像",
-    }.get(str(template or ""), "深度研究")
+        "tutorial": "Technical workflow" if en else "技术管线",
+        "interview": "Interview insights" if en else "访谈观点",
+        "visual": "Visual analysis" if en else "视觉影像",
+    }.get(str(template or ""), "Deep research" if en else "深度研究")
 
 
 def format_iso_date(value: object) -> str:
@@ -316,46 +322,72 @@ def _resolve_report_transcript(store: LibraryStore, report: dict) -> dict | None
     return None
 
 
-def _facts_summary_items(report: dict) -> list[tuple[str, str]]:
+def _segment_count(count: int, en: bool) -> str:
+    if en:
+        return f"{count} segment" if count == 1 else f"{count} segments"
+    return f"{count} 段"
+
+
+def _transcript_heading(transcript: dict, en: bool) -> str:
+    lang = transcript.get("language") or ("Auto" if en else "自动")
+    count = _segment_count(len(transcript["segments"]), en)
+    return f"Full transcript ({count} · {lang})" if en else f"语音 / 歌词转录全文（{count} · {lang}）"
+
+
+def _chapter_section_labels(report: dict) -> tuple[str, str, str]:
+    labels = report.get("section_labels") if isinstance(report.get("section_labels"), dict) else {}
+    en = _english_report(report)
+    return (
+        str(labels.get("observation") or ("Observation" if en else "观察")),
+        str(labels.get("method") or ("Method" if en else "方法")),
+        str(labels.get("takeaway") or ("Takeaway" if en else "启发")),
+    )
+
+
+def _facts_summary_items(report: dict, *, technical_only: bool = False) -> list[tuple[str, str]]:
     facts = report.get("facts") if isinstance(report.get("facts"), dict) else {}
+    en = _english_report(report)
     items: list[tuple[str, str]] = []
-    if report.get("bookmark_title"):
-        items.append(("原视频", str(report["bookmark_title"])))
-    if report.get("bookmark_author"):
-        items.append(("作者 / 频道", str(report["bookmark_author"])))
-    source = report.get("bookmark_source")
-    if source:
-        items.append(("平台", str(source)))
-    url = safe_http_url(report.get("bookmark_url"))
-    if url:
-        items.append(("原站链接", url))
-    items.append(("分析视角", template_label(report.get("template"))))
+    if not technical_only:
+        if report.get("bookmark_title"):
+            items.append(("Original video" if en else "原视频", str(report["bookmark_title"])))
+        if report.get("bookmark_author"):
+            items.append(("Author / channel" if en else "作者 / 频道", str(report["bookmark_author"])))
+        if report.get("bookmark_source"):
+            items.append(("Platform" if en else "平台", str(report["bookmark_source"])))
+        if url := safe_http_url(report.get("bookmark_url")):
+            items.append(("Source URL" if en else "原站链接", url))
+    items.append(("Perspective" if en else "分析视角", template_label(report.get("template"), en=en)))
     model_str = f"{report.get('provider_name', '')} · {report.get('model', '')}".strip(" ·")
     if model_str:
-        items.append(("分析模型", model_str))
+        items.append(("Analysis model" if en else "分析模型", model_str))
     if report.get("pipeline_mode") == "two_stage" and report.get("vision_model"):
-        items.append(("视觉眼模型", str(report["vision_model"])))
+        items.append(("Vision model" if en else "视觉眼模型", str(report["vision_model"])))
     if facts.get("native_video_used"):
-        items.append(("画面输入", "原生音视频流"))
+        items.append(("Visual input", "Native audio and video") if en else ("画面输入", "原生音视频流"))
     if facts.get("web_search_engine") or facts.get("web_sources"):
-        items.append(("联网检索", f"已开启（{facts.get('web_search_engine') or 'Web'}）"))
+        engine = facts.get("web_search_engine") or "Web"
+        items.append(("Web search", f"Enabled ({engine})") if en else ("联网检索", f"已开启（{engine}）"))
     created = format_iso_date(report.get("created_at"))
     if created:
-        items.append(("生成时间", created))
+        items.append(("Generated" if en else "生成时间", created))
     dur = facts.get("duration_seconds")
     if isinstance(dur, (int, float)):
-        items.append(("视频时长", format_timecode(dur)))
+        items.append(("Duration" if en else "视频时长", format_timecode(dur)))
     w, h = facts.get("width"), facts.get("height")
     if isinstance(w, int) and isinstance(h, int) and w > 0 and h > 0:
         ar = f" ({facts['aspect_ratio']})" if facts.get("aspect_ratio") else ""
-        items.append(("画面分辨率", f"{w}×{h}{ar}"))
+        items.append(("Resolution" if en else "画面分辨率", f"{w}×{h}{ar}"))
     if facts.get("shot_count"):
-        items.append(("镜头 / 关键帧", f"{facts['shot_count']} 镜头 / {facts.get('frame_count', 0)} 帧"))
+        shots, frames = facts["shot_count"], facts.get("frame_count", 0)
+        items.append(("Shots / keyframes", f"{shots} / {frames}") if en else ("镜头 / 关键帧", f"{shots} 镜头 / {frames} 帧"))
     pacing = facts.get("pacing")
     if isinstance(pacing, dict) and isinstance(pacing.get("avg_shot_seconds"), (int, float)):
-        items.append(("剪辑节奏", f"平均 {pacing['avg_shot_seconds']:.1f}s · 约 {pacing.get('cuts_per_minute', 0)} 切/分"))
+        avg, cuts = pacing["avg_shot_seconds"], pacing.get("cuts_per_minute", 0)
+        items.append(("Pacing", f"{avg:.1f}s avg. · ~{cuts} cuts/min") if en else ("剪辑节奏", f"平均 {avg:.1f}s · 约 {cuts} 切/分"))
     if facts.get("transcript_segment_count"):
-        items.append(("语音转录", f"{facts.get('transcript_language') or '自动'} · {facts['transcript_segment_count']} 段"))
+        lang = facts.get("transcript_language") or ("Auto" if en else "自动")
+        items.append(("Transcript" if en else "语音转录", f"{lang} · {_segment_count(facts['transcript_segment_count'], en)}"))
     return items
 
 
@@ -368,47 +400,49 @@ def render_report_markdown(
 ) -> tuple[str, list[dict]]:
     """Build clean Markdown document for a report; returns (markdown_text, asset_list)."""
     chapters_prepared, assets = _prepare_chapters_with_frames(store, report)
+    en = _english_report(report)
+    separator = ": " if en else "："
     lines: list[str] = []
     lines.append(f"# {report['title']}")
     lines.append("")
 
     if with_images and any(asset.get("cover") for asset in assets):
-        lines.extend(["![报告封面](assets/cover.jpg)", ""])
+        lines.extend([f"![{'Report cover' if en else '报告封面'}](assets/cover.jpg)", ""])
     meta_items = _facts_summary_items(report)
     if meta_items:
-        lines.append("| 项目 | 内容 |")
+        lines.append("| Item | Details |" if en else "| 项目 | 内容 |")
         lines.append("| --- | --- |")
         for key, val in meta_items:
             safe_val = val.replace("|", "\\|").replace("\n", " ")
-            if key == "原站链接":
+            if key in ("原站链接", "Source URL"):
                 safe_val = f"<{safe_val}>"
             lines.append(f"| {key} | {safe_val} |")
         lines.append("")
 
     if report.get("suggested_tags"):
         tag_str = " · ".join(f"`{t}`" for t in report["suggested_tags"])
-        lines.append(f"**建议标签**：{tag_str}")
+        lines.append(f"**{'Suggested tags' if en else '建议标签'}**{separator}{tag_str}")
         lines.append("")
 
     if report.get("abstract"):
-        lines.append("## 摘要")
+        lines.append("## Abstract" if en else "## 摘要")
         lines.append("")
         lines.append(report["abstract"].strip())
         lines.append("")
 
     if report.get("question") or report.get("prompt_focus"):
-        lines.append("## 研究问题")
+        lines.append("## Research question" if en else "## 研究问题")
         lines.append("")
         if report.get("question"):
             lines.append(report["question"].strip())
             lines.append("")
         if report.get("prompt_focus"):
-            lines.append(f"> 指定分析焦点：{report['prompt_focus'].strip()}")
+            lines.append(f"> {'Analysis focus' if en else '指定分析焦点'}{separator}{report['prompt_focus'].strip()}")
             lines.append("")
 
     highlights = report.get("highlights")
     if isinstance(highlights, dict):
-        heading = highlights.get("heading") or "核心速览"
+        heading = highlights.get("heading") or ("Highlights" if en else "核心速览")
         lines.append(f"## {heading}")
         lines.append("")
         if highlights.get("core_thesis"):
@@ -421,22 +455,19 @@ def render_report_markdown(
             label = str(entry.get("label") or "").strip()
             content = str(entry.get("content") or "").strip()
             if label and content:
-                lines.append(f"- **{label}**：{content}")
+                lines.append(f"- **{label}**{separator}{content}")
             elif label or content:
                 lines.append(f"- {label or content}")
         if highlights.get("items"):
             lines.append("")
 
-    section_labels = report.get("section_labels") if isinstance(report.get("section_labels"), dict) else {}
-    obs_label = section_labels.get("observation") or "观察"
-    method_label = section_labels.get("method") or "方法"
-    take_label = section_labels.get("takeaway") or "启发"
+    obs_label, method_label, take_label = _chapter_section_labels(report)
 
     def append_figures(frames: list[dict]):
         if not frames:
             return
         for frame in frames:
-            cap = f"图 {frame['figure_no']} · {frame['timecode']}"
+            cap = f"{'Figure' if en else '图'} {frame['figure_no']} · {frame['timecode']}"
             if with_images:
                 lines.append(f"![{cap}]({frame['asset_rel']})")
                 lines.append(f"*{cap}*")
@@ -489,7 +520,7 @@ def render_report_markdown(
         if isinstance(src, dict) and (safe_url := safe_http_url(src.get("url")))
     ]
     if valid_sources:
-        lines.append("## 联网检索参考来源")
+        lines.append("## Web sources" if en else "## 联网检索参考来源")
         lines.append("")
         for title, url in valid_sources:
             label = title or url
@@ -499,15 +530,14 @@ def render_report_markdown(
     if include_transcript:
         transcript = _resolve_report_transcript(store, report)
         if transcript and transcript.get("segments"):
-            lang = transcript.get("language") or "自动"
-            lines.append(f"## 语音 / 歌词转录全文（{len(transcript['segments'])} 段 · {lang}）")
+            lines.append(f"## {_transcript_heading(transcript, en)}")
             lines.append("")
             for seg in transcript["segments"]:
                 lines.append(f"- `{format_timecode(seg.get('start_seconds'))}` {seg.get('text', '').strip()}")
             lines.append("")
 
     lines.append("---")
-    lines.append("*由 FrameTrace 帧迹本地视频研究资料库导出*")
+    lines.append("*Exported from FrameTrace*" if en else "*由 FrameTrace 帧迹本地视频研究资料库导出*")
     lines.append("")
     return "\n".join(lines), assets
 
@@ -730,7 +760,7 @@ def _split_academic_title(title: str) -> tuple[str, str | None]:
     return clean, None
 
 
-def _build_academic_pdf_css(running_title: str) -> str:
+def _build_academic_pdf_css(running_title: str, *, en: bool = False) -> str:
     """Modern academic working-paper / monograph stylesheet (W3C CLREQ + Booktabs + CSS Paged Media)."""
     running_title_css = _css_quoted_string(running_title)
     return f"""
@@ -742,7 +772,7 @@ def _build_academic_pdf_css(running_title: str) -> str:
   size: A4;
   margin: 22mm 20mm 22mm 20mm;
   @top-left {{
-    content: "FrameTrace · 帧迹";
+    content: "{'FrameTrace' if en else 'FrameTrace · 帧迹'}";
     font-family: "Poppins", "Inter", "Noto Sans SC", "Microsoft YaHei", sans-serif;
     font-size: 8pt;
     font-weight: 600;
@@ -1263,7 +1293,8 @@ def build_report_print_html(
 
     esc = html.escape
     facts = report.get("facts") if isinstance(report.get("facts"), dict) else {}
-    masthead_bits = [template_label(report.get("template"))]
+    en = _english_report(report)
+    masthead_bits = [template_label(report.get("template"), en=en)]
     model_line = f"{report.get('provider_name') or ''} · {report.get('model') or ''}".strip(" ·")
     if model_line:
         masthead_bits.append(model_line)
@@ -1272,13 +1303,14 @@ def build_report_print_html(
         masthead_bits.append(created_date.split(" ")[0])
 
     main_title, sub_title = _split_academic_title(str(report.get("title") or ""))
+    secondary_wordmark = "" if en else '<span class="masthead-zh">帧迹</span>'
     parts: list[str] = [
         "<!doctype html>",
-        '<html lang="zh-CN">',
+        '<html lang="en">' if en else '<html lang="zh-CN">',
         "<head>",
         '<meta charset="utf-8">',
         f"<title>{esc(report['title'])}</title>",
-        f"<style>{_build_academic_pdf_css(main_title)}</style>",
+        f"<style>{_build_academic_pdf_css(main_title, en=en)}</style>",
         "</head>",
         "<body>",
         '<div class="paper-masthead">',
@@ -1289,9 +1321,7 @@ def build_report_print_html(
         "</svg>"
         '<div class="masthead-wordmark">'
         '<span class="masthead-en">FrameTrace</span>'
-        '<span class="masthead-zh">帧迹</span>'
-        "</div>"
-        "</div>",
+        f"{secondary_wordmark}</div></div>",
         f'<span>{esc("  |  ".join(masthead_bits))}</span>',
         "</div>",
         '<header class="paper-title-block">',
@@ -1301,17 +1331,19 @@ def build_report_print_html(
         parts.append(f'<p class="paper-subtitle">{_protect_title_phrases(sub_title)}</p>')
 
     if report.get("bookmark_title"):
-        parts.append(f'<p class="paper-subject">研究对象：《{esc(str(report["bookmark_title"]))}》</p>')
+        subject = esc(str(report["bookmark_title"]))
+        subject = f"Original video: {subject}" if en else f"研究对象：《{subject}》"
+        parts.append(f'<p class="paper-subject">{subject}</p>')
 
     byline_bits: list[str] = []
     if report.get("bookmark_author"):
-        byline_bits.append(f"作者 / 频道：{esc(str(report['bookmark_author']))}")
+        byline_bits.append(("Author / channel: " if en else "作者 / 频道：") + esc(str(report["bookmark_author"])))
     if report.get("bookmark_source"):
-        byline_bits.append(f"平台：{esc(str(report['bookmark_source']))}")
+        byline_bits.append(("Platform: " if en else "平台：") + esc(str(report["bookmark_source"])))
     if facts.get("native_video_used"):
-        byline_bits.append("原生音视频流分析")
+        byline_bits.append("Native audio and video analysis" if en else "原生音视频流分析")
     if facts.get("web_search_engine") or facts.get("web_sources"):
-        byline_bits.append("含联网背景检索")
+        byline_bits.append("Includes web research" if en else "含联网背景检索")
     source_url = safe_http_url(report.get("bookmark_url"))
     if byline_bits or source_url:
         byline_html = " · ".join(byline_bits)
@@ -1321,25 +1353,28 @@ def build_report_print_html(
         parts.append(f'<p class="paper-byline">{byline_html}</p>')
     parts.append("</header>")
     if any(asset.get("cover") for asset in assets):
-        parts.append('<figure><img src="assets/cover.jpg" alt="报告封面"></figure>')
+        cover_alt = "Report cover" if en else "报告封面"
+        parts.append(f'<figure><img src="assets/cover.jpg" alt="{cover_alt}"></figure>')
 
     abstract_text = str(report.get("abstract") or "").strip()
     tags = [str(t).strip() for t in (report.get("suggested_tags") or []) if str(t).strip()]
     if abstract_text or tags:
         parts.append('<section class="paper-abstract">')
         if abstract_text:
-            parts.append('<div class="paper-abstract-label">摘　要</div>')
+            parts.append(f'<div class="paper-abstract-label">{"Abstract" if en else "摘　要"}</div>')
             parts.append(f"<p>{esc(abstract_text)}</p>")
         if tags:
-            parts.append(f'<div class="paper-keywords"><strong>关键词：</strong>{esc("；".join(tags))}</div>')
+            tag_label = "Keywords: " if en else "关键词："
+            tag_list = ("; " if en else "；").join(tags)
+            parts.append(f'<div class="paper-keywords"><strong>{tag_label}</strong>{esc(tag_list)}</div>')
         parts.append("</section>")
 
     # Compact Booktabs three-line table for technical & production facts
-    meta_skip = {"原视频", "作者 / 频道", "平台", "原站链接"}
-    tech_items = [(k, v) for k, v in _facts_summary_items(report) if k not in meta_skip]
+    tech_items = _facts_summary_items(report, technical_only=True)
     if tech_items:
         parts.append('<div class="paper-table-block">')
-        parts.append('<div class="table-caption"><span class="table-caption-num">表 1</span>片源技术事实与分析配置</div>')
+        number, caption = ("Table 1", "Video details and analysis settings") if en else ("表 1", "片源技术事实与分析配置")
+        parts.append(f'<div class="table-caption"><span class="table-caption-num">{number}</span>{caption}</div>')
         parts.append('<table class="booktabs"><tbody>')
         for idx in range(0, len(tech_items), 2):
             left_k, left_v = tech_items[idx]
@@ -1355,17 +1390,19 @@ def build_report_print_html(
 
     if report.get("question") or report.get("prompt_focus"):
         parts.append('<section class="paper-section prose">')
-        parts.append("<h2>研究问题</h2>")
+        parts.append("<h2>Research question</h2>" if en else "<h2>研究问题</h2>")
         if report.get("question"):
             parts.append(_md_to_safe_html(report["question"]))
         if report.get("prompt_focus"):
-            parts.append(f'<p class="focus-note"><strong>指定分析焦点：</strong>{esc(report["prompt_focus"])}</p>')
+            focus = "Analysis focus: " if en else "指定分析焦点："
+            parts.append(f'<p class="focus-note"><strong>{focus}</strong>{esc(report["prompt_focus"])}</p>')
         parts.append("</section>")
 
     highlights = report.get("highlights")
     if isinstance(highlights, dict):
         parts.append('<section class="paper-section prose">')
-        parts.append(f"<h2>{esc(str(highlights.get('heading') or '核心速览'))}</h2>")
+        heading = highlights.get("heading") or ("Highlights" if en else "核心速览")
+        parts.append(f"<h2>{esc(str(heading))}</h2>")
         if highlights.get("core_thesis"):
             parts.append(f'<blockquote class="thesis-quote">{_md_to_safe_html(str(highlights["core_thesis"]))}</blockquote>')
         hl_items = highlights.get("items") or []
@@ -1381,32 +1418,27 @@ def build_report_print_html(
             parts.append("</dl>")
         parts.append("</section>")
 
-    section_labels = report.get("section_labels") if isinstance(report.get("section_labels"), dict) else {}
-    obs_label = str(section_labels.get("observation") or "观察")
-    method_label = str(section_labels.get("method") or "方法")
-    take_label = str(section_labels.get("takeaway") or "启发")
+    obs_label, method_label, take_label = _chapter_section_labels(report)
 
     def render_figure_group(frames: list[dict], ch_title: str) -> str:
         if not frames:
             return ""
-        if len(frames) == 1:
-            f = frames[0]
-            alt = esc(f"{ch_title} 图 {f['figure_no']}（{f['timecode']}）")
-            return (
-                '<figure class="fig-group"><div class="fig-item">'
-                f'<img src="{esc(f["asset_rel"])}" alt="{alt}">'
-                f'<figcaption><strong>图 {f["figure_no"]}</strong>关键帧 <span class="fig-tc">({esc(f["timecode"])})</span></figcaption>'
-                "</div></figure>"
-            )
+        single = len(frames) == 1
+        opening, closing = ("<figcaption>", "</figcaption>") if single else ('<div class="fig-cap">', "</div>")
+        figure, sep, keyframe = ("Figure", " ", "Keyframe") if en else ("图", "", "关键帧")
         items_html = []
         for f in frames:
-            alt = esc(f"{ch_title} 图 {f['figure_no']}（{f['timecode']}）")
+            label = f"{figure} {f['figure_no']}"
+            tc = f" ({f['timecode']})" if en else f"（{f['timecode']}）"
+            alt = esc(f"{ch_title} {label}{tc}")
             items_html.append(
                 '<div class="fig-item">'
                 f'<img src="{esc(f["asset_rel"])}" alt="{alt}">'
-                f'<div class="fig-cap"><strong>图 {f["figure_no"]}</strong>关键帧 <span class="fig-tc">({esc(f["timecode"])})</span></div>'
+                f'{opening}<strong>{esc(label)}</strong>{sep}{keyframe} <span class="fig-tc">({esc(f["timecode"])})</span>{closing}'
                 "</div>"
             )
+        if single:
+            return f'<figure class="fig-group">{items_html[0]}</figure>'
         return f'<figure class="fig-group"><div class="fig-grid-2">{"".join(items_html)}</div></figure>'
 
     for idx, item in enumerate(chapters_prepared, start=1):
@@ -1449,7 +1481,7 @@ def build_report_print_html(
     ]
     if valid_sources:
         parts.append('<section class="paper-chapter">')
-        parts.append("<h2>参考文献与联网来源</h2>")
+        parts.append("<h2>References and web sources</h2>" if en else "<h2>参考文献与联网来源</h2>")
         parts.append('<ol class="references-list">')
         for title, url in valid_sources:
             parts.append(
@@ -1461,9 +1493,9 @@ def build_report_print_html(
     if include_transcript:
         transcript = _resolve_report_transcript(store, report)
         if transcript and transcript.get("segments"):
-            lang = transcript.get("language") or "自动"
+            appendix = "Appendix · " if en else "附录　"
             parts.append('<section class="paper-chapter">')
-            parts.append(f"<h2>附录　语音 / 歌词转录全文（{len(transcript['segments'])} 段 · {esc(lang)}）</h2>")
+            parts.append(f"<h2>{appendix}{esc(_transcript_heading(transcript, en))}</h2>")
             parts.append('<ol class="transcript-list">')
             for seg in transcript["segments"]:
                 parts.append(

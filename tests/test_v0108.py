@@ -29,7 +29,7 @@ class Flat108Tests(unittest.TestCase):
         self.manager.close()
         self.temp.cleanup()
 
-    def download(self, *, info=None, code=0, content=b'new media', extra='', sidecars=False):
+    def download(self, *, info=None, code=0, content=b'new media', extra='', sidecars=False, probe_ok=True):
         seen = {}
         class Process(StreamFixture):
             returncode = code
@@ -47,7 +47,8 @@ class Flat108Tests(unittest.TestCase):
                 metadata.update(info or {})
                 return d.RESULT_PREFIX + json.dumps(metadata) + extra, ''
             def poll(self): return self.returncode
-        with patch.object(d.subprocess, 'Popen', side_effect=Process):
+        with (patch.object(d.subprocess, 'Popen', side_effect=Process),
+              patch.object(d, '_probe_av', return_value=probe_ok)):
             task = self.manager.start(video()['url'])
             for _ in range(600):
                 task = self.manager.get(task['id'])
@@ -115,7 +116,7 @@ class Flat108Tests(unittest.TestCase):
 
     def test_invalid_final_evidence_never_publishes(self):
         cases = [dict(content=b''), dict(code=1), dict(extra='\n' + d.RESULT_PREFIX + '{}'),
-                 dict(info={'filepath': str(self.root / 'outside.mp4')}), dict(info={'acodec': 'none'}),
+                 dict(info={'filepath': str(self.root / 'outside.mp4')}), dict(info={'acodec': 'none'}, probe_ok=False),
                  dict(info={'filepath': str(self.root / 'file.mp4:ads')})]
         for case in cases:
             with self.subTest(case=case):

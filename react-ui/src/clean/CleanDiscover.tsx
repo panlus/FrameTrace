@@ -6,7 +6,7 @@ import { cardThumbnail } from '../thumbnails';
 import { taskForUrl } from '../taskPresentation';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, api, isAbort, safeExternalUrl } from '../api';
-import { mergeDiscoveredBookmark } from '../metadata';
+import { mergeDiscoveredBookmark, youtubePreview } from '../metadata';
 import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { BrandMark } from '../components/BrandMark';
@@ -128,7 +128,15 @@ export function CleanDiscover({
   notify: CleanNotify;
 }) {
   const [query, setQuery] = useState('');
-  const [result, setResult] = useState<DiscoverResponse | null>(null);
+  const [lookup, setResult] = useState<(DiscoverResponse & { youtubeCheckAt?: string | null }) | null>(null);
+  // Library stays mounted alongside Discover and may have resolved the same card.
+  const recovered = lookup?.error_code === 'youtube_bot_check' && lookup.youtubeCheckAt !== undefined
+    && bookmarks.find(item => item.url === lookup.items[0]?.url && item.verified
+      && item.metadata_resolved_at !== lookup.youtubeCheckAt);
+  const result: DiscoverResponse | null = recovered
+    ? { ...lookup, status: 'resolved', items: [recovered], error_code: undefined,
+        message: '已获取视频信息。', can_download: actions.downloadSources?.includes('youtube') }
+    : lookup;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState<string[]>([]);
@@ -174,19 +182,30 @@ export function CleanDiscover({
       form.current?.querySelector('input')?.focus({ preventScroll: true });
       return;
     }
+    setError('');
+    const previous = term === query && result?.status === 'unverified' && result.items[0]?.source === 'youtube'
+      ? result.items[0] : undefined;
+    const savedId = previous && (bookmarks.find(bookmark => bookmark.url === previous.url)?.id ?? previous.bookmark_id);
+    if (previous && savedId) return save(previous, savedId);
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
     setQuery(term);
     setBusy(true);
-    setError('');
-    setResult(null);
+    if (!previous) setResult(null);
     try {
       const response = await api.discover(term.trim(), 'youtube', controller.signal);
-      if (!controller.signal.aborted) setResult(response);
+      if (controller.signal.aborted) return;
+      const next = response.items[0];
+      const saved = response.error_code === 'youtube_bot_check' && bookmarks.find(item => item.url === next?.url);
+      const outcome = saved ? { ...response, youtubeCheckAt: saved.metadata_resolved_at ?? null } : response;
+      if (previous && response.status === 'unverified' && next?.url === previous.url) {
+        const preview = youtubePreview(next, previous);
+        const status = previous.metadata_status === 'partial' ? 'partial' : next.metadata_status;
+        setResult({ ...outcome, items: [{ ...next, ...preview, metadata_status: status }] });
+      } else setResult(outcome);
     } catch (reason) {
       if (!isAbort(reason) && !controller.signal.aborted) {
-        setResult(null);
         setError(reason instanceof ApiError && reason.code === 'invalid_input' ? reason.message : 'request_failed');
       }
     } finally {
@@ -202,18 +221,27 @@ export function CleanDiscover({
       const response = resolveId ? await api.resolveBookmark(resolveId) : await api.saveBookmark(item);
       setResult(old => old ? {
         ...old,
+        ...(old.error_code === 'youtube_bot_check' && old.items[0]?.url === item.url
+          ? { youtubeCheckAt: response.item.metadata_resolved_at ?? null } : {}),
         ...(resolveId && old.items.some(current => current.url === item.url)
           ? { status: 'resolved' as const, message: '已获取视频信息。', error_code: undefined,
               ...('discovery' in response ? response.discovery : {}) } : {}),
-        items: old.items.map(current => current.url === item.url ? mergeDiscoveredBookmark(current, response.item) : current),
+        items: old.items.map(current => {
+          if (current.url !== item.url) return current;
+          const merged = mergeDiscoveredBookmark(current, response.item);
+          if ('missing_fields' in response) merged.missing_fields = response.missing_fields;
+          return merged;
+        }),
       } : old);
       replaceItem(response.item);
       notify(msg('收藏已同步；笔记、标签和收藏夹保留。', 'Bookmark synced. Notes, tags and folder preserved.'), 'success');
     } catch (reason) {
       if (resolveId && reason instanceof ApiError && reason.discovery) {
         const verdict = reason.discovery;
+        if (reason.item?.id === resolveId && reason.item.url === item.url) replaceItem(reason.item);
         setResult(old => old && old.items.some(current => current.url === item.url)
-          ? { ...old, ...verdict, items: verdict.status === 'unavailable' ? [] : old.items }
+          ? { ...old, ...verdict, youtubeCheckAt: reason.item?.metadata_resolved_at ?? null,
+              items: verdict.status === 'unavailable' ? [] : old.items }
           : old);
       }
       notify(uiError(reason), 'error');
@@ -273,7 +301,8 @@ export function CleanDiscover({
   const platform = guideSource(query);
   const checkingDouyin = busy && platform === 'douyin';
   const shortNote = result?.status === 'unverified' && result.items[0]?.source === 'xiaohongshu' && isNoteShort(result.items[0].url);
-  const failedSource = result?.status === 'unverified' ? result.items[0]?.source
+  const youtubeBotCheck = result?.error_code === 'youtube_bot_check';
+  const failedSource = youtubeBotCheck ? undefined : result?.status === 'unverified' ? result.items[0]?.source
     : result?.error_code === 'login_required' ? platform : undefined;
 
   function bookmarkThumbSources(item: Bookmark): (string | null | undefined)[] {
@@ -499,7 +528,7 @@ export function CleanDiscover({
         {needsDouyinGuide(result?.error_code) ? t('验证与重试', 'Verify and retry') : t('查看平台设置', 'Platform settings')}</Button>}
       {shortNote && <Button type="button" variant="secondary" onClick={() => form.current?.querySelector('input')?.select()}>{t("选中原链接", 'Select link')}</Button>}
       {douyinItem && !needsDouyinGuide(result?.error_code) && <Button type="button" disabled={saving.includes(douyinItem.url)} onClick={retryDouyin}>{t("重试解析", 'Retry')}</Button>}
-      {(error === 'request_failed' || result?.status === 'error' || (result?.status === 'unverified' && !shortNote && !douyinItem)) && <BeamHover><Button className="clean-control rounded-lg" type="button" variant="secondary" onClick={() => void search()}>{t("重试", 'Retry')}</Button></BeamHover>}
+      {(error === 'request_failed' || result?.status === 'error' || (result?.status === 'unverified' && !shortNote && !douyinItem)) && <BeamHover><Button className="clean-control rounded-lg" type="button" variant="secondary" disabled={busy || saving.includes(result?.items[0]?.url ?? '')} onClick={() => void search()}>{t("重试", 'Retry')}</Button></BeamHover>}
       <BeamHover><Button className="clean-control rounded-lg" type="button" variant="outline" onClick={returnToExplore}>{t("返回首页", 'Back to Discover')}</Button></BeamHover>
     </div>}
 
@@ -507,7 +536,7 @@ export function CleanDiscover({
       const saved = bookmarks.find(bookmark => bookmark.url === item.url);
       const video = saved ? mergeDiscoveredBookmark(item, saved) : item;
       const id = saved?.id ?? item.bookmark_id ?? item.id;
-      return <CleanCard key={item.url} item={video} shortNote={shortNote} downloadAllowed={result.can_download} folders={folders} task={taskForUrl(tasks, item.url)} actions={actions} busy={saving.includes(item.url)} onSave={() => void save(item, item.source === 'douyin' && !item.verified ? id : undefined)} onResolve={id ? () => void save(item, id) : undefined} />;
+      return <CleanCard key={item.url} item={video} shortNote={shortNote} youtubeBotCheck={youtubeBotCheck} downloadAllowed={result.can_download} folders={folders} task={taskForUrl(tasks, item.url)} actions={actions} busy={busy || saving.includes(item.url)} onSave={() => void save(item, item.source === 'douyin' && !item.verified ? id : undefined)} onResolve={id ? () => void save(item, id) : undefined} />;
     })}</div>
   </section>;
 }

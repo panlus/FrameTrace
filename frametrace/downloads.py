@@ -23,7 +23,8 @@ from .download_files import checked_path, media_file, publish_media, safe_basena
 from .cobalt import CobaltFetchError, CobaltImage, CompatibilityError
 from .sources import POST_ROUTES, parse_video_url
 from .mac_app import ROOT, is_bundle, user_workspace
-from .tools import Resolver, ToolError, YTDLP_DOWNLOAD_SOURCES, douyin_unavailable, _mana_video_data, _mana_video_id, _post_identity, _xhs_note_id, _xhs_page_data
+from .tools import (Resolver, ToolError, YTDLP_DOWNLOAD_SOURCES, douyin_unavailable, is_youtube_bot_check,
+                    _mana_video_data, _mana_video_id, _post_identity, _xhs_note_id, _xhs_page_data)
 
 
 PROGRESSIVE_FORMAT = "best[ext=mp4]/best"
@@ -45,6 +46,15 @@ def _cobalt_quality(quality: str) -> str:
     return _COBALT_QUALITY_MAP.get(quality, "max")
 RESULT_PREFIX = "FRAMETRACE_FINAL:"
 FINAL_TEMPLATE = "after_move:" + RESULT_PREFIX + "%(.{filepath,vcodec,acodec,title,uploader,channel,creator,artist,duration})j"
+# Project codecs from the same extraction that produced the file. Never print
+# format URLs, HTTP headers, or the complete info dictionary.
+YOUTUBE_FINAL_TEMPLATE = (
+    "after_move:" + RESULT_PREFIX + "{"
+    + ",".join(f'"{key}":%({key}|null)j' for key in
+               ("filepath", "format_id", "vcodec", "acodec", "title", "uploader", "channel", "creator", "artist", "duration"))
+    + ',"formats":%(formats.:.{format_id,vcodec,acodec}|[])j'
+    + ',"requested_formats":%(requested_formats.:.{format_id,vcodec,acodec}|[])j}'
+)
 PROGRESS_PREFIX = "FRAMETRACE_PROGRESS:"
 POST_PREFIX = "FRAMETRACE_POST:"
 PROGRESS_KEYS = ("phase", "percent", "speed_bps", "eta_seconds", "down_bytes", "total_bytes", "is_estimate")
@@ -276,6 +286,7 @@ def find_ffmpeg(workspace: Path | None = None, path: str | None = None) -> Path 
 
 COOKIE_PREFIX = "浏览器登录状态读取失败："
 DIAGNOSTIC_MESSAGES = {
+    "youtube_bot_check": "YouTube 要求进行人机验证，当前网络 IP 可能受到限制。请尝试切换网络后重新下载，或稍后重试。",
     "cookie_copy": COOKIE_PREFIX + "无法复制 Cookie 数据库；仅凭此错误不能确认是占用还是权限问题。",
     "cookie_locked": COOKIE_PREFIX + "Cookie 数据库被占用或锁定。",
     "cookie_profile_missing": COOKIE_PREFIX + "未找到浏览器配置文件（profile）。",
@@ -300,6 +311,17 @@ class DownloadDiagnostic:
         self.category = "unknown"
         self.cookie_hint = None
         self.fatal_seen = False
+        self.bot_check = False
+
+    def category_for(self, url: str) -> str:
+        # The same sign-in text from another site must keep its original diagnosis.
+        if self.bot_check:
+            try:
+                if parse_video_url(url)["source"] == "youtube":
+                    return "youtube_bot_check"
+            except ValueError:
+                pass
+        return self.category
 
     def observe(self, line):
         line = line.strip().lower()
@@ -332,6 +354,7 @@ class DownloadDiagnostic:
             return
         if self.fatal_seen and not fatal:
             return
+        self.bot_check = line.startswith("error:") and is_youtube_bot_check(line)
         if cookie:
             category = cookie
         elif re.search(r"['\"]?nonetype['\"]? object has no attribute ['\"]decode['\"]", line):
@@ -368,7 +391,7 @@ def download_error(stderr: str | DownloadDiagnostic, url: str, ffmpeg: Path | No
             diagnostic.observe(line)
     else:
         diagnostic = stderr
-    category = diagnostic.category
+    category = diagnostic.category_for(url)
     platform = "Vimeo " if url.startswith("https://vimeo.com/") else "平台"
     if category.startswith("http_"):
         return f"{platform}返回 HTTP {category[5:]}，本次请求未成功。"
@@ -394,10 +417,15 @@ def vimeo_player_retry(url: str, stderr: str) -> bool:
         errors[0], re.I))
 
 
-def _probe_av(file: Path, ffmpeg: Path, media_info=None, *, allow_video_only: bool = False,
-              sample_video: bool = False) -> bool:
-    probe = ffmpeg.with_name("ffprobe" + ffmpeg.suffix)
-    if not probe.is_file():
+def _probe_av(file: Path, ffmpeg: Path | None, media_info=None, *, allow_video_only: bool = False,
+              sample_video: bool = False, standalone_probe: bool = False) -> bool:
+    if standalone_probe:
+        # Source installations may put FFprobe and FFmpeg in separate directories.
+        from .preprocess import find_ffprobe
+        probe = find_ffprobe(ffmpeg)
+    else:
+        probe = ffmpeg.with_name("ffprobe" + ffmpeg.suffix) if ffmpeg else None
+    if not probe or not probe.is_file():
         return False
     try:
         # A still AVIF can look like an ordinary AV1 track in an MP4 container.
@@ -431,9 +459,27 @@ def _probe_av(file: Path, ffmpeg: Path, media_info=None, *, allow_video_only: bo
         return False
 
 
+def _youtube_video_only(info: dict) -> bool:
+    """A video-only selection alone says nothing about the rest of the source."""
+    formats = info.get("formats")
+    selected_id = info.get("format_id")
+    if (not isinstance(formats, list) or not formats or info.get("requested_formats") != []
+            or info.get("acodec") != "none" or not isinstance(selected_id, str) or not selected_id):
+        return False
+    matches = 0
+    for stream in formats:
+        if not isinstance(stream, dict) or stream.get("acodec") != "none":
+            return False
+        if stream.get("format_id") == selected_id:
+            if stream.get("vcodec") != info.get("vcodec"):
+                return False
+            matches += 1
+    return matches == 1
+
+
 def final_media(stdout: str, target: Path, ffmpeg: Path | None, media_info=None, *, allow_video_only: bool = False,
                 require_probe: bool = False, instagram_id: str | None = None, sample_video: bool = False,
-                bilibili: bool = False) -> list[Path]:
+                bilibili: bool = False, youtube: bool = False) -> list[Path]:
     """Require after_move evidence and validate the selected streams before publication."""
     lines = [line[len(RESULT_PREFIX):] for line in stdout.splitlines() if line.startswith(RESULT_PREFIX)]
     if len(lines) != 1:
@@ -460,7 +506,17 @@ def final_media(stdout: str, target: Path, ffmpeg: Path | None, media_info=None,
         # Never relax validation for a declared audio stream or an incomplete merge.
         if bilibili and not info.get("requested_formats") and info.get("acodec") is None and has_codec("vcodec"):
             allow_video_only = sample_video = True
-        if require_probe or sample_video or not has_codec("vcodec") or not has_codec("acodec"):
+        declared_av = has_codec("vcodec") and has_codec("acodec")
+        if youtube:
+            # Even a successful merge can leave a video file with no audio stream.
+            if not declared_av and list(target.iterdir()) != [file]:
+                return []
+            silent = has_codec("vcodec") and _youtube_video_only(info)
+            if not _probe_av(file, ffmpeg, media_info, allow_video_only=silent,
+                             sample_video=silent, standalone_probe=True):
+                return []
+            return [file]
+        if require_probe or sample_video or not declared_av:
             if not ffmpeg or list(target.iterdir()) != [file]:
                 return []
             if sample_video or allow_video_only:
@@ -899,6 +955,7 @@ class DownloadManager:
                     raise ToolError("服务已停止，下载已终止。")
                 if self.directory.resolve() != self.directory or target.resolve() != target:
                     raise ToolError("下载目录不安全，任务已停止。")
+                task_url = self._tasks[task_id]["url"]
                 attempted = True
                 process = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                            encoding="utf-8", errors="replace", shell=False,
@@ -931,7 +988,7 @@ class DownloadManager:
             if reader_incomplete or reader.error:
                 category = "output_read"
                 raise ToolError("下载输出读取未正常结束，无法确认最终文件。")
-            category = reader.diagnostic.category if process.returncode else "process_ok"
+            category = reader.diagnostic.category_for(task_url) if process.returncode else "process_ok"
             return process.returncode, reader.final, reader.tail, reader.diagnostic
         finally:
             if owner is not None:
@@ -984,6 +1041,7 @@ class DownloadManager:
         target = run_staging / task_id
         created = False
         rejected_x = None
+        rejected_youtube = False
         source = None
         instagram_id = None
         try:
@@ -1094,6 +1152,11 @@ class DownloadManager:
             else:
                 extractor = {"instagram": "Instagram", "pinterest": "Pinterest", "tiktok": "TikTok", "xiaohongshu": "XiaoHongShu"}.get(source)
                 def build_ytdlp_args(use_extractor, target_url, output_name="media.%(ext)s"):
+                    template = FINAL_TEMPLATE
+                    if source == "youtube":
+                        template = YOUTUBE_FINAL_TEMPLATE
+                    elif instagram_id:
+                        template = FINAL_TEMPLATE.replace("{filepath", "{id,playlist_id,playlist_index,filepath")
                     return [self.executable, "--ignore-config", "--js-runtimes", "node", "--no-cache-dir", "--no-playlist", "--restrict-filenames",
                             *(["--use-extractors", use_extractor] if use_extractor else []),
                             *(["--use-extractors", "Vimeo", "--match-filter",
@@ -1108,8 +1171,7 @@ class DownloadManager:
                             "--format", _ytdlp_format(run_quality, bool(ffmpeg)),
                             *( ["--ffmpeg-location", str(ffmpeg), "--format-sort", "res",
                                 "--format-sort-force", "--merge-output-format", "mp4/mkv"] if ffmpeg else [] ),
-                            "--no-simulate", "--print",
-                            FINAL_TEMPLATE.replace("{filepath", "{id,playlist_id,playlist_index,filepath") if instagram_id else FINAL_TEMPLATE,
+                            "--no-simulate", "--print", template,
                             *( ["--cookies-from-browser", browser_cookies] if browser_cookies else [] ),
                             "--paths", str(target), "--output", output_name, "--", target_url]
 
@@ -1142,6 +1204,8 @@ class DownloadManager:
             if self._closing:
                 raise ToolError("服务已停止，下载已终止。可能留下 .part 文件。")
             if code != 0:
+                if diagnostic.category_for(task["url"]) == "youtube_bot_check":
+                    raise ToolError(DIAGNOSTIC_MESSAGES["youtube_bot_check"], "youtube_bot_check")
                 if instagram_id and diagnostic.category == "login_required":
                     raise ToolError("Instagram 要求登录，本次匿名下载无法继续。")
                 if instagram_id and re.search(
@@ -1151,6 +1215,8 @@ class DownloadManager:
                 raise ToolError(download_error(diagnostic, task["url"], ffmpeg))
             if cobalt_file and source == "x":
                 files = final_media(_stdout, target, ffmpeg, media_info, allow_video_only=True, sample_video=True)
+            elif source == "youtube":
+                files = final_media(_stdout, target, ffmpeg, media_info, youtube=True)
             elif source == "bilibili":
                 files = final_media(_stdout, target, ffmpeg, media_info, bilibili=True)
             elif mana_file or xhs_origin:
@@ -1159,7 +1225,12 @@ class DownloadManager:
                 files = final_media(_stdout, target, ffmpeg, media_info, require_probe=True, instagram_id=instagram_id)
             else:
                 files = final_media(_stdout, target, ffmpeg, media_info)
+            rejected_youtube = source == "youtube" and not files
             with self._lock:
+                # A probe can finish after a cancellation. Do not backfill metadata or start conversion.
+                self._check_cancelled(task_id)
+                if self._closing:
+                    raise ToolError("服务已停止，下载已终止。")
                 attempts = self._tasks[task_id]["attempts"]
                 self._tasks[task_id]["attempts"] = [*attempts[:-1], {**attempts[-1], "category": "validated" if files else "validation"}]
             if not files:
@@ -1242,10 +1313,15 @@ class DownloadManager:
                     for entry in format_files:
                         if entry.parent == target and checked_path(entry).is_file():
                             entry.unlink()
-                    if status == "cancelling" or (source == "instagram" and status == "failed") or rejected_x:
+                    if (status == "cancelling" or rejected_x or rejected_youtube
+                            or (source == "instagram" and status == "failed")):
                         # Only direct, regular outputs of this worker in its fresh private directory.
                         for entry in target.iterdir():
                             if rejected_x and entry != rejected_x:
+                                continue
+                            # Missing after_move can leave a resumable .part, even on exit 0.
+                            # Only discard finished YouTube media unless the user cancelled.
+                            if rejected_youtube and status != "cancelling" and not media_file(entry):
                                 continue
                             checked_path(entry)
                             if entry.is_file() and entry.name.startswith("media."):

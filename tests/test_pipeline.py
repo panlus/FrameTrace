@@ -90,6 +90,7 @@ class PipelineApiTests(unittest.TestCase):
         return body["provider"]
 
     def test_pipeline_guardrails_and_csrf(self):
+        self.assertEqual(self.request("POST", "/api/library/9999/analyze", {"report_language": "auto"})[0], 400)
         # Unsaved / non-existent bookmark -> 404
         status, body = self.request("POST", "/api/library/9999/analyze", {})
         self.assertEqual(status, 404)
@@ -338,8 +339,8 @@ class PipelineApiTests(unittest.TestCase):
         self.fake_llm.chat_timestamps.clear()
         self.fake_llm.delay_chat_seconds = 0.35
         try:
-            st1, acc1 = self.request("POST", f"/api/library/{bid1}/analyze", {"provider_id": p_flash["id"]})
-            st2, acc2 = self.request("POST", f"/api/library/{bid2}/analyze", {"provider_id": p_flash["id"]})
+            st1, acc1 = self.request("POST", f"/api/library/{bid1}/analyze", {"provider_id": p_flash["id"], "report_language": "en"})
+            st2, acc2 = self.request("POST", f"/api/library/{bid2}/analyze", {"provider_id": p_flash["id"], "report_language": "zh"})
             self.assertEqual(st1, 202, acc1)
             self.assertEqual(st2, 202, acc2)
             t1 = self._wait_pipeline(acc1["task"]["id"])
@@ -353,6 +354,12 @@ class PipelineApiTests(unittest.TestCase):
         (s1, e1), (s2, e2) = sorted(self.fake_llm.chat_timestamps, key=lambda pair: pair[0])
         # Second cloud request started strictly before first finished -> true concurrency!
         self.assertLess(s2, e1)
+
+        for task, lang in ((t1, "en"), (t2, "zh")):
+            report = self.request("GET", f"/api/reports/{task['report_id']}")[1]["report"]
+            self.assertEqual(task["report_language"], lang)
+            self.assertEqual(report["facts"]["report_language"], lang)
+            self.assertIn("How a cut" if lang == "en" else "光影拆解", report["title"])
 
         # Bookmark exposes latest_report_id pointing to the newest report
         st_b, bm1 = self.request("GET", f"/api/library/{bid1}")

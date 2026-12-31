@@ -496,9 +496,9 @@
   .clean-report-intro p { font-size: 1rem; line-height: 1.85; letter-spacing: .01em; text-align: start; text-wrap: pretty; }
   .clean-report-intro a { justify-self: start; font-size: .875rem; }
   .clean-outline-prefs { display: grid; gap: .6rem; padding-bottom: .85rem; margin-bottom: .85rem; border-bottom: 1px solid var(--border); }
-  .clean-outline-prefs-body { display: none; gap: .5rem; }
+  .clean-outline-prefs-body { display: none; grid-template-columns: minmax(2.5rem, max-content) minmax(0, 1fr); gap: .5rem; }
   .clean-outline-prefs-body[data-open="true"] { display: grid; }
-  .clean-reader-pref-row { display: grid; grid-template-columns: 2.5rem minmax(0, 1fr); align-items: center; gap: .5rem; }
+  .clean-reader-pref-row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; }
   .clean-reader-prefs-label { font-size: .75rem; color: var(--muted-foreground); white-space: nowrap; }
   .clean-report-facts { border: 1px solid var(--border); border-radius: var(--radius); padding: .55rem .85rem; font-size: .8125rem; color: var(--muted-foreground); background: color-mix(in srgb, var(--card) 70%, var(--background)); }
   .clean-report-facts summary { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }

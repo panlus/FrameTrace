@@ -7,7 +7,8 @@ import type {
 
 export class ApiError extends Error {
   constructor(message: string, public status: number, public code: string,
-    public discovery?: Pick<DiscoverResponse, 'status' | 'error_code' | 'message' | 'can_download'>) { super(message); this.name = 'ApiError'; }
+    public discovery?: Pick<DiscoverResponse, 'status' | 'error_code' | 'message' | 'can_download'>,
+    public item?: Bookmark) { super(message); this.name = 'ApiError'; }
 }
 export function isAbort(error: unknown): boolean { return error instanceof Error && error.name === 'AbortError'; }
 export function errorMessage(error: unknown): string {
@@ -22,7 +23,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const response = await fetch(`/api${path}`, { ...options, credentials: 'same-origin', headers: { Accept: 'application/json', ...(options.body ? { 'Content-Type': 'application/json' } : {}), ...options.headers } });
   let body;
   try { body = await response.json(); } catch { throw new ApiError('服务器未返回有效 JSON，请检查本地服务。', response.status, 'invalid_response'); }
-  if (!response.ok) throw new ApiError(body?.error?.message ?? `请求失败 (${response.status})`, response.status, body?.error?.code ?? 'request_failed', body?.discovery);
+  if (!response.ok) throw new ApiError(body?.error?.message ?? `请求失败 (${response.status})`, response.status, body?.error?.code ?? 'request_failed', body?.discovery, body?.item);
   return body as T;
 }
 function query(values: object) { const params = new URLSearchParams(); for (const [key, value] of Object.entries(values)) if (value !== undefined && value !== '') params.set(key, String(value)); return params.size ? `?${params}` : ''; }
@@ -43,7 +44,7 @@ export const api = {
   },
   bookmark: (id: number, signal?: AbortSignal) => request<{item: Bookmark}>(`/library/${id}`, { signal }),
   saveBookmark: (item: VideoItem) => request<{item: Bookmark; created: boolean; enriched?: boolean}>('/library', json('POST', { url: item.url, title: item.title, author: item.author, thumbnail_url: item.thumbnail_url, duration: item.duration, verified: item.verified, notes: item.notes ?? '', tags: item.tags ?? [], folder_id: item.folder_id ?? null })),
-  resolveBookmark: (id: number) => request<{item: Bookmark; discovery?: Pick<DiscoverResponse, 'message' | 'can_download'>}>(`/library/${id}/resolve`, json('POST', {})),
+  resolveBookmark: (id: number) => request<{item: Bookmark; missing_fields?: string[]; discovery?: Pick<DiscoverResponse, 'message' | 'can_download'>}>(`/library/${id}/resolve`, json('POST', {})),
   updateBookmark: (id: number, patch: Partial<Pick<Bookmark, 'title' | 'notes' | 'tags' | 'folder_id'>>) => request<{item: Bookmark}>(`/library/${id}`, json('PATCH', patch)),
   removal: (id: number) => request<{item: Bookmark; usage: StorageUsage}>(`/library/${id}/removal`),
   deleteBookmark: (id: number, video_token?: string) => request<{ok: boolean; warnings: string[]}>(`/library/${id}`, json('DELETE', { video_token })),
@@ -55,6 +56,8 @@ export const api = {
   deleteFolder: (id: number) => request<{ok: boolean}>(`/folders/${id}`, { method: 'DELETE' }),
   tags: (signal?: AbortSignal) => request<TagCatalog>('/tags', { signal }),
   settings: (signal?: AbortSignal) => request<SettingsResponse>('/settings', { signal }),
+  saveLanguage: (patch: { language: 'zh' | 'en' } | { migrate_language: 'zh' | 'en' }) =>
+    request<SettingsResponse>('/settings', { ...json('PATCH', patch), keepalive: true, signal: AbortSignal.timeout(3000) }),
   updateSettings: (patch: Partial<Settings>) => request<SettingsResponse>('/settings', json('PATCH', patch)),
   downloads: (signal?: AbortSignal) => request<{tasks: DownloadTask[]}>('/downloads', { signal }),
   cancelDownload: (id: string) => request<{task: DownloadTask}>(`/downloads/${encodeURIComponent(id)}/cancel`, json('POST', {})),

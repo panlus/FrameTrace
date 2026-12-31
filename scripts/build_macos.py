@@ -23,6 +23,28 @@ COBALT = "a636575b09de1fc55d9b8cd98cac88f5f2f16b42"
 INPUTS = ("python.tar.gz", "node.tar.gz", "ffmpeg", "ffprobe", "ffmpeg-LICENSE", "cobalt.zip")
 PYTHON = "runtime/python/bin/python3.12"
 NODE = "runtime/node/bin/node"
+INSTALL_GUIDE = "Install - 安装与移除.txt"
+INSTALL_TEXT = """FrameTrace · 帧迹
+
+安装与首次启动
+把 FrameTrace.app 拖入「应用程序」。推出磁盘映像后，从「应用程序」打开帧迹。
+关闭窗口后，帧迹仍在运行。点按菜单栏中的帧迹图标可以重新打开主界面或退出。
+
+更新与移除
+先在菜单栏选择「退出帧迹」。更新时替换「应用程序」里的 FrameTrace.app。
+移除时将该 App 移到废纸篓。更新和移除都会保留本机资料库与语言偏好。
+
+Install and open
+Drag FrameTrace.app to Applications. Eject the disk image, then open FrameTrace from Applications.
+Closing the window leaves FrameTrace running. Use its menu bar icon to reopen the window or quit.
+
+Update or remove
+Choose “Quit FrameTrace” in the menu bar first. To update, replace FrameTrace.app in Applications.
+To remove it, move the app to the Trash. Both actions keep your local library and language preference.
+
+本机资料与设置 / Local data and settings
+~/Library/Application Support/FrameTrace/data/
+"""
 
 
 def run(*args, **kwargs):
@@ -49,7 +71,8 @@ def bundle_info() -> dict:
                 CFBundleName="FrameTrace", CFBundleExecutable="FrameTrace", CFBundlePackageType="APPL",
                 CFBundleIconFile="FrameTrace.icns", CFBundleShortVersionString=__version__,
                 CFBundleVersion=__version__, LSUIElement=True, NSHighResolutionCapable=True,
-                NSPrincipalClass="NSApplication", LSMinimumSystemVersion="14.0")
+                NSPrincipalClass="NSApplication", LSMinimumSystemVersion="14.0",
+                CFBundleDevelopmentRegion="en", CFBundleLocalizations=["en", "zh-Hans"])
 
 
 def _unpack(source: Path, dest: Path) -> Path:
@@ -224,6 +247,7 @@ def disk_operation(operation: str, *args) -> None:
 
 def _disk_image(folder: Path, output: Path, identity: str | None, profile: str | None) -> None:
     (folder / "Applications").symlink_to("/Applications", target_is_directory=True)
+    (folder / INSTALL_GUIDE).write_text(INSTALL_TEXT, encoding="utf-8")
     run("/usr/bin/hdiutil", "create", "-volname", "FrameTrace", "-format", "UDZO",
         "-srcfolder", folder, "-o", output)
     if identity:

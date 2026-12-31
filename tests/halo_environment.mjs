@@ -75,14 +75,15 @@ test('root Theme and API/build safety sources remain intact through the authoriz
  const manifest=JSON.parse(read('snapshots/halo-ui-20261028-172242/manifest.json'));
  // Reviewed cancellation, multi-platform CDN allowlist, M5/M5.2/M6 analysis/AI-provider/reports/search/export, v1.1 native picker/relink and 1.1.7 removal, storage usage and cache API changes. 1.2.0 sends a per-scope order revision and shares the keepalive budget across pending drops. All other protected pins stay historical.
  const cancellationPins = {
-  // 3C-2: carry the discovery verdict on bookmark resolution and API errors.
-  'react-ui/src/api.ts': '26590b2b299a14c50d0f3354a74eb8ed75a1a592f717411b96d813894396f6f8',
+  // 1.2.1 #11 preview errors and #13 language-only PATCH via the existing settings route.
+  'react-ui/src/api.ts': '575c3dfa7a128d57268c604007b7190c89b94059d2af32ca478fb7a2c39cde6b',
+  'react-ui/src/metadata.ts': '788eb34238a4d847b8ddfcceba3cefaac7f8d1c55ddb1cdceaf2f3b952708c5c',
   'react-ui/src/hooks.ts': 'f32329c1c3f215307be4396ab20247c1876cc645613ff1692d44312fa1b0d424',
   // 3C-3: Clean supplies the localized fallback and generated title formatter.
   'react-ui/src/taskPresentation.ts': 'c02a125d90f77f9f3d37df8e08af0538541e3b85e1788843739dce769dedd547',
   'react-ui/src/thumbnails.ts': 'a837481114d24e5f7bf0e6c04e3fb5a20a2d98df67d06adc8b9bd3b010686ede',
  };
- for(const p of [...Object.keys(cancellationPins),'react-ui/src/metadata.ts','react-ui/scripts/build.mjs','react-ui/scripts/verify-build.mjs']){
+ for(const p of [...Object.keys(cancellationPins),'react-ui/scripts/build.mjs','react-ui/scripts/verify-build.mjs']){
   assert.equal(createHash('sha256').update(readFileSync(p)).digest('hex'),cancellationPins[p] ?? manifest[p],p);
  }
  for(const [p,hash] of Object.entries(manifest).filter(([p])=>p.startsWith('react-ui/src/components/ui/'))){

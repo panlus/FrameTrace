@@ -192,7 +192,7 @@ class UpgradeTests(unittest.TestCase):
                   patch.object(setup_local_ai, "_venv_looks_healthy", side_effect=[False, True]),
                   patch.object(setup_local_ai.subprocess, "run", return_value=subprocess.CompletedProcess([], code)),
                   contextlib.redirect_stdout(out), contextlib.redirect_stderr(out)):
-                self.assertEqual(setup_local_ai.main(["--workspace", str(self.root), "--douyin-only"]), code)
+                self.assertEqual(setup_local_ai.main(["--workspace", str(self.root), "--douyin-only", "--language", "zh"]), code)
             if code:
                 self.assertIn("--douyin-only" if setup_local_ai.os.name == "nt" else "setup-macos.command", out.getvalue())
             else:

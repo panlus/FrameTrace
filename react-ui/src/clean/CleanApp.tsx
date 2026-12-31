@@ -1,4 +1,4 @@
-import { englishMessage, localizedMessage, msg, plural, uiError, setLanguage, t, useLanguage } from './i18n';
+import { englishMessage, initializeLanguage, localizedMessage, msg, plural, uiError, setLanguage, t, useLanguage } from './i18n';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Compass, Library, NotebookText, Settings2, Activity, Circle, RefreshCw, Search, Sparkles } from 'lucide-react';
 import ShapeGrid from '../vendor/react-bits/ShapeGrid/ShapeGrid';
@@ -78,7 +78,9 @@ function RetryDownloadDialog({ url, download, close }: { url: string; download: 
   </CleanDialog>;
 }
 
-export function CleanApp() {
+export function CleanApp({ initialSettings, migration }: {
+  initialSettings: SettingsResponse | null; migration: Promise<boolean>;
+}) {
   const language = useLanguage();
   const [health, setHealth] = useState<Health | null>(null);
   const beta = health?.source_build === true;
@@ -107,7 +109,7 @@ export function CleanApp() {
     window.scrollTo({ top: 0, behavior: 'instant' });
   }, [view, report]);
   const [folders, setFolders] = useState<Folder[]>([]); const [tags, setTags] = useState<string[]>([]);
-  const [settings, setSettings] = useState<SettingsResponse | null>(null);
+  const [settings, setSettings] = useState(initialSettings);
   const [revision, setRevision] = useState(0); const [loading, setLoading] = useState(true); const [errors, setErrors] = useState<UiMessage[]>([]);
   const [showTasks, setShowTasks] = useState(false);
   const [showAnalysisTasks, setShowAnalysisTasks] = useState(false);
@@ -252,12 +254,25 @@ export function CleanApp() {
     void api.tags(controller.signal).then(result => { if (!controller.signal.aborted) setTags(result.tags.filter(tag => tag.count > 0).map(tag => tag.name)); }).catch(fail);
     return () => controller.abort();
   }, [revision, load, notify]);
+  const languageSaveFailed = useCallback(() => {
+    notify(msg('语言偏好未能保存，请检查设置目录后重试。', 'Could not save your language preference. Check the settings folder and try again.'), 'error');
+  }, [notify]);
   useEffect(() => {
+    let active = true;
+    void migration.then(ok => { if (active && !ok) languageSaveFailed(); });
+    return () => { active = false; };
+  }, [migration, languageSaveFailed]);
+  useEffect(() => {
+    if (initialSettings && revision === 0) return;
     const controller = new AbortController();
     const fail = (reason: unknown) => { if (!controller.signal.aborted && !isAbort(reason)) notify(uiError(reason), 'error'); };
-    void api.settings(controller.signal).then(result => { if (!controller.signal.aborted) setSettings(result); }).catch(fail);
+    void api.settings(controller.signal).then(result => {
+      if (controller.signal.aborted) return;
+      setSettings(result);
+      if (!initialSettings) void initializeLanguage(result).catch(languageSaveFailed);
+    }).catch(fail);
     return () => controller.abort();
-  }, [revision, notify]);
+  }, [initialSettings, revision, notify, languageSaveFailed]);
   useEffect(() => {
     const controller = new AbortController();
     void api.pipelineTasks(controller.signal).then(result => {
@@ -501,7 +516,8 @@ export function CleanApp() {
             onOpenReport={reportId => { setShowAnalysisTasks(false); navigate('reports', reportId); }} />
         </div>
         <div className="clean-rail-footer">
-          <SegmentedStrip className="box-border" ariaLabel="语言 / Language" fullWidth value={language} onValueChange={setLanguage}
+          <SegmentedStrip className="box-border" ariaLabel="语言 / Language" fullWidth allowReselect value={language}
+            onValueChange={next => void setLanguage(next).catch(languageSaveFailed)}
             items={[{ value: 'zh', label: '中文' }, { value: 'en', label: 'English' }]} />
           <BeamHover inline={false} radius={8}>
             <Button type="button" variant="outline" size="sm" className="h-8 w-full justify-start text-xs text-muted-foreground max-md:px-2"

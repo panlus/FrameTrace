@@ -2,6 +2,18 @@
 
 [English guide](README.en.md) · [中文更新记录](CHANGELOG.md) · [All releases and downloads](https://github.com/panlus/FrameTrace/releases)
 
+## 1.2.1 · Report language, bookmarks and download checks
+
+**2026-12-31** · [1.2.1 downloads and checksums](https://github.com/panlus/FrameTrace/releases/tag/v1.2.1) · Windows x64 stable / macOS preview
+
+- Save a YouTube link even when YouTube asks for human verification. The card shows any public preview available. Retry later to fetch the full details or download the video.
+- On first launch, FrameTrace selects Chinese or English based on your system display language and remembers your changes. The Windows installer, desktop menus and local AI setup support both languages. English labels now fit in the reader settings.
+- New reports use the interface language at the time you start the analysis. Web research prompts and export labels follow the report language. Transcripts and quoted material keep their original wording. Run the analysis again in the other language to keep both versions. English print captions now include a space after the figure number.
+- Both download formats check YouTube’s stream list against the resulting file. Videos without an audio track stay silent. FrameTrace rejects files that lost their audio during merging.
+- Public metadata requests for X, Vimeo, Pinterest and Reddit now respect system and environment proxy settings.
+
+**Upgrading** · FrameTrace keeps your bookmarks, custom order and previous reports on library schema v12. Back up your data first. Older versions may not read newer data or settings. In particular, 1.2.0 cannot read a settings file that contains `language`.
+
 ## 1.2.0 · Custom ordering, edit-ready MP4s and an English interface
 
 **2026-12-28** · [1.2.0 downloads and checksums](https://github.com/panlus/FrameTrace/releases/tag/v1.2.0) · Windows x64 stable / macOS preview

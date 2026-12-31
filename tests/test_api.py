@@ -10,7 +10,7 @@ from urllib.parse import quote, urlsplit
 
 from frametrace.sources import SOURCES
 from frametrace.tools import ToolError
-from server import create_server
+from server import Handler, create_server
 from tests.helpers import video, workspace_temp
 
 
@@ -205,6 +205,20 @@ class LocalApiTests(unittest.TestCase):
         self.assertIn(status, (400, 403, 421))
         self.assertEqual(self.request("GET", "/api/library")[2]["total"], 0)
 
+    def test_early_rejections_discard_a_small_body_only_once(self):
+        raw = b'{"sample":1}'
+        with patch.object(Handler, "_discard_body", autospec=True, side_effect=Handler._discard_body) as drain:
+            status, _, result = self.request("POST", "/api/library", raw,
+                                             {"Origin": "https://example.invalid"}, raw=True)
+            self.assertEqual((status, result["error"]["code"]), (403, "invalid_origin"))
+            self.assertEqual(drain.call_args.args[1], len(raw))
+            self.assertEqual(self.request("POST", "/api/no-such-route", {})[0], 404)
+            self.assertEqual(drain.call_count, 2)
+            self.assertEqual(self.request("POST", "/api/library", b"{bad", {"Content-Type": "application/json"},
+                                          raw=True)[0], 400)
+            self.assertEqual(self.request("GET", "/api/library")[2]["total"], 0)
+            self.assertEqual(drain.call_count, 2)
+
     def test_external_navigation_can_load_ui_but_not_read_api(self):
         headers = {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate"}
         self.assertEqual(self.request("GET", "/", headers=headers)[0], 200)
@@ -225,7 +239,7 @@ class LocalApiTests(unittest.TestCase):
 
     def test_v06_health_and_all_javascript_modules(self):
         health = self.request("GET", "/api/health")[2]
-        self.assertEqual(health["version"], "1.2.0")
+        self.assertEqual(health["version"], "1.2.1")
         self.assertTrue(health["capabilities"]["tags"])
         self.assertTrue(health["capabilities"]["folders"])
         self.assertTrue(health["capabilities"]["persistent_downloads"])
